@@ -255,6 +255,7 @@ if __name__ == "__main__":
             ("pub struct ", "struct ", "fn ", "pub fn ", "priv fn ", "test ",
              "impl ", "enum ", "pub enum ", "trait ", "pub trait "))]
         copies = 256
+        warmup, steps = 20, 120
 
         def search_frames(rows):
             def page(query):
@@ -267,7 +268,7 @@ if __name__ == "__main__":
 
             initial, filtered = page(""), page("F")
             yield None, initial
-            for _ in range(60):
+            for _ in range((warmup + steps) // 2):
                 yield ord("F"), filtered
                 yield 127, initial
             yield ord("F"), filtered
@@ -279,10 +280,12 @@ if __name__ == "__main__":
             fixture.flush()
             cases = [(app, "--find", lines) for app in ["./pulse", *sys.argv[2:]]]
             cases.append(("./pulse", "--outline", declarations))
-            for round_id in range(len(cases)):
-                for app, mode, rows in cases[round_id:] + cases[:round_id]:
-                    run = measure(app, [mode, fixture.name], search_frames(rows), 120,
-                                  (8, 80), quit_key=b"\x03")
+            # Repeat complete rotations so each binary gets every starting position.
+            for round_id in range(3 * len(cases)):
+                offset = round_id % len(cases)
+                for app, mode, rows in cases[offset:] + cases[:offset]:
+                    run = measure(app, [mode, fixture.name], search_frames(rows), steps,
+                                  (8, 80), warmup=warmup, quit_key=b"\x03")
                     print(app, mode, "CPU us/action, startup ms, frame p95 us",
                           *(round(run[i], 2) for i in (0, 4, -1)))
         sys.exit(0)
