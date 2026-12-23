@@ -52,16 +52,18 @@ fn update(mut logs: Logs, move e: pulse.Input) -> bool {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let args = std.os.args()
+    let usage = "Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --async | --demo | --ops | --kit\nLog keys: j/k scroll, d/u page, g/G first/last, q quit\n"
     if args.len() == 1 && args[0] == "--help" {
-        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\nUsage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --async | --demo | --ops | --kit\n")?
+        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\n$usage")?
         return 0
     }
-    let fast = args.len() == 2 && args[0] == "--fast"
-    let mapped = args.len() == 2 && args[0] == "--mmap"
-    let tasks = args.len() == 2 && args[0] == "--tasks"
-    let find = args.len() == 2 && args[0] == "--find"
-    if args.len() != 1 && !fast && !mapped && !tasks && !find {
-        std.sys.Stdio.write_out("Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only) | pulse --tasks FILE | pulse --services | pulse --async | pulse --demo | pulse --kit | pulse --ops (j/k scroll, d/u page, g/G first/last, q quit)\n")?
+    let fast = args.len() > 0 && args[0] == "--fast"
+    let mapped = args.len() > 0 && args[0] == "--mmap"
+    let tasks = args.len() > 0 && args[0] == "--tasks"
+    let find = args.len() > 0 && args[0] == "--find"
+    let expected = if fast || mapped || tasks || find { 2u64 } else { 1u64 }
+    if args.len() != expected {
+        std.sys.Stdio.write_out(usage)?
         return 2
     }
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {

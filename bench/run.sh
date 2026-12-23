@@ -4,6 +4,24 @@ cd "$(dirname "$0")/.."
 if ! command -v blood >/dev/null 2>&1; then
     export PATH="$PATH:$PWD/../.codex/blood/bin"
 fi
+if [ "${1:-}" = "--verify" ]; then
+    blood --frozen check
+    blood --frozen test --release
+    blood --frozen build viewer.main --release -o pulse
+    output=$(./pulse --help)
+    printf '%s\n' "$output" | grep -q 'Usage: pulse'
+    for flag in --fast --mmap --tasks --find; do
+        status=0
+        output=$(./pulse "$flag") || status=$?
+        if [ "$status" -ne 2 ] || ! printf '%s\n' "$output" | grep -q 'Usage: pulse'; then
+            echo "Expected usage and exit 2 for $flag without FILE" >&2
+            exit 1
+        fi
+    done
+    export PYTHONDONTWRITEBYTECODE=1
+    uv run bench/run.py --compact
+    exec uv run bench/run.py --async
+fi
 blood build viewer.main --release -o pulse
 if [ "${1:-}" = "--pages" ]; then
     exec uv run bench/pages.py
