@@ -19,7 +19,7 @@ fn dashboard(mut s: Demo, mut f: pulse.Frame, full: bool) {
     let controls = f.panel_body(page.rows(5), " Project ", full)
     f.field(1, controls.rows(1), s.name, "Project name")
     f.checkbox(2, controls.rows(1), "Run tests", s.enabled)
-    let buttons = controls.rows(1).split(.Horizontal, [.Fixed { cells: 9 }, .Fixed { cells: 9 }], 1)
+    let buttons = controls.rows(1).split(.Horizontal, [.Percent { percent: 50, min: 0, max: 9 }, .Percent { percent: 50, min: 0, max: 9 }], 1)
     f.button(3, buttons[0], if s.running { "Pause" } else { "Build" })
     f.button(4, buttons[1], "Reset")
     let stats = f.panel_body(page.rows(5), " Queue ", full)

@@ -15,3 +15,66 @@ pub fn bench_ascii_page(mut b: std.perf.Bencher) -> u64 {
     }
     sum
 }
+
+pub fn bench_log_draw(mut b: std.perf.Bencher) -> u64 {
+    let text = std.bytes.Bytes.new()
+    for i in 0u64..1000 { text.push_str("GET   /v1/items      200   78 ms\n") }
+    let logs = Logs { lines: pulse.TextLines.new(text.to_str() ?? "") }
+    let f = pulse.Frame.new(95, 31)
+    let sum = 0u64
+    while b.step() {
+        f.begin()
+        draw(logs, mut f)
+        sum = sum.wrapping_add(f.focus)
+    }
+    sum
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn redraw_logs(logs: Logs, mut f: pulse.Frame) {
+    f.begin()
+    draw(logs, mut f)
+}
+
+test "steady log redraw needs no heap allocations or buffer copies" {
+    let logs = Logs { lines: pulse.TextLines.new("alpha\nbeta") }
+    let f = pulse.Frame.new(95, 31)
+    draw(logs, mut f)
+    redraw_logs(logs, mut f)
+    assert terminal.cell_text(f.screen.grid, 0, 1) == "b"
+}
+
+// One batch appends 64 chunks of 64 rows while a filter is active.
+pub fn bench_log_append(mut b: std.perf.Bencher) -> u64 {
+    let chunk = ""
+    for i in 0u64..64 { std.text.push(mut chunk, if i % 8 == 0 { "error: retry\n" } else { "info: ready\n" }) }
+    let sum = 0u64
+    while b.step() {
+        let s = Logs { lines: pulse.TextLines.new(""), query: "error", filter: true }
+        let input = Feed {}
+        for _ in 0u64..64 {
+            input.pending.push_str(chunk)
+            input.flush(mut s)
+        }
+        assert s.count() == 512
+        sum = sum.wrapping_add(s.count())
+    }
+    sum
+}
+
+pub fn bench_markdown_view(mut b: std.perf.Bencher) -> u64 {
+    let source = ""
+    for _ in 0u64..20 {
+        std.text.push(mut source, "## Build\n\n- [x] **Tests** passed\n- [ ] [Ship](https://example.org)\n\n| Job | Time |\n| --- | --- |\n| `check` | 1s |\n\n")
+    }
+    let s = Logs { lines: pulse.TextLines.new(""), format: .Markdown, source: move source }
+    let f = pulse.Frame.new(80, 24)
+    markdown_draw(mut s, mut f, true)
+    let sum = 0u64
+    while b.step() {
+        s.view.top = (s.view.top + 1) % 80
+        markdown_draw(mut s, mut f, false)
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 0, 0).a)
+    }
+    sum
+}

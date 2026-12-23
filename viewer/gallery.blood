@@ -1,0 +1,158 @@
+namespace viewer
+
+struct Gallery {
+    names: Vec<str> = ["Progress", "Sparkline", "Checkbox", "Button", "Metric", "Tree", "Dropdown", "Candles"]
+    notice: pulse.Notification = pulse.Notification {}
+    tick: u64 = 0
+    width: u64 = 0
+    tree: pulse.Tree = pulse.Tree { nodes: [.{ label: "src" }, .{ label: "main", depth: 1 }, .{ label: "tests" }] }
+    choice: pulse.Dropdown = pulse.Dropdown { options: ops_palette(), label: "Commands" }
+    selected: u64 = 0
+    value: u64 = 50
+    inspect: bool = false
+    alternate: bool = false
+}
+
+fn gallery_draw(mut s: Gallery, mut f: pulse.Frame, full: bool) {
+    if !full { f.begin() }
+    f.theme = if s.alternate { pulse.Theme.amber() } else { pulse.Theme {} }
+    f.interval_ms = if s.selected == 7 || s.notice.remaining_ms > 0 { 50u32 } else { 0u32 }
+    let page = f.area()
+    if page.w < 42 || page.h < 10 {
+        f.text(page, "Resize to 42x10", f.theme.accent)
+        return
+    }
+    f.text(page.rows(1), " Pulse  /  Widget gallery", f.theme.accent)
+    if f.focus == 0 { f.focus = 1 }
+    let width = if s.width > 0 { s.width } else if (page.w - 1) / 4 > 22 { 22u64 } else { (page.w - 1) / 4 }
+    let (left, right) = f.split_pane(4, page.rows(page.h - 2), if width < 13 { 13u64 } else if width > page.w - 22 { page.w - 22 } else { width })
+    f.menu(1, f.panel(left, " Widgets "), s.names, s.selected)
+    let preview = f.panel(right, " Preview ").inset(1, 0)
+    let sample = preview.rows(3)
+    let code = if s.selected == 0 {
+        f.progress(sample, s.value)
+        "f.progress(r, ${s.value})"
+    } else if s.selected == 1 {
+        f.sparkline(sample, [0, 20, 35, 60, 30, 80, 100, s.value])
+        "f.sparkline(r, samples)"
+    } else if s.selected == 2 {
+        f.checkbox(2, sample.rows(1), "Tests", s.value > 0)
+        "f.checkbox(2, r, \"Tests\", ${s.value > 0})"
+    } else if s.selected == 3 {
+        f.button(2, sample.rows(1), "Build ${s.value}")
+        "f.button(2, r, \"Build ${s.value}\")"
+    } else if s.selected == 5 {
+        f.tree(2, sample, mut s.tree)
+        "Enter to expand"
+    } else if s.selected == 6 {
+        f.dropdown(2, sample, mut s.choice)
+        "Enter, type, Enter"
+    } else if s.selected == 7 {
+        let close = pulse.tween(20.0, 85.0, s.tick, 40)
+        f.candlesticks(sample, [.{ open: 30.0, high: 80.0, low: 10.0, close: 65.0 },
+            .{ open: 65.0, high: 90.0, low: 15.0, close }], 0.0, 100.0)
+        "f.candlesticks(r, data, low, high)"
+    } else {
+        f.metric(sample, "Latency", "${s.value} ms")
+        "f.metric(r, \"Latency\", \"${s.value} ms\")"
+    }
+    f.text(preview.rows(1), "Blood", f.theme.muted)
+    f.text(preview, code, f.theme.text)
+    f.text(page.rows(1), " j/k select   Space change   t theme", f.theme.accent)
+    if s.notice.remaining_ms > 0 { f.notification(page, s.notice) }
+    else { f.text(page, " i inspect   q quit", f.theme.muted) }
+    if s.inspect { f.inspector(right.inset(1, 1)) }
+}
+
+fn gallery_update(mut s: Gallery, move e: pulse.Input) -> bool {
+    if e.tick {
+        s.notice.advance(50)
+        s.tick = (s.tick + 1) % 41
+        return true
+    }
+    if e.drag && e.target == 4 { s.width = if e.x < 13 { 13u64 } else { e.x }; return true }
+    if e.target == 2 && s.selected == 6 && (s.choice.open || e.activates(2)) {
+        let _result = s.choice.update(2, 3, e)
+        return true
+    }
+    if e.target == 2 && s.selected == 5 && (e.click || e.key == terminal.KEY_ENTER || e.key == terminal.KEY_UP || e.key == terminal.KEY_DOWN) {
+        s.tree.update(2, 3, e)
+        return true
+    }
+    if e.key == 105 { s.inspect = !s.inspect; return true }
+    if e.key == 113 || e.key == terminal.KEY_ESCAPE { return false }
+    let n = s.names.len()
+    if e.key == 106 || e.key == terminal.KEY_DOWN { s.selected = (s.selected + 1) % n }
+    else if e.key == 107 || e.key == terminal.KEY_UP { s.selected = (s.selected + n - 1) % n }
+    else if e.click && e.target == 1 && e.y < n { s.selected = e.y }
+    else if e.key == 116 {
+        s.alternate = !s.alternate
+        s.notice = pulse.Notification { message: "Theme changed", kind: .Ok, remaining_ms: 1500 }
+    }
+    else if e.key == 32 || e.activates(2) {
+        s.value = if s.selected == 2 { if s.value == 0 { 100u64 } else { 0u64 } } else { (s.value + 10) % 110 }
+    }
+    true
+}
+
+test "gallery cycles previews, responds to clicks and changes themes" {
+    let s = Gallery {}
+    let f = pulse.Frame.new(80, 24)
+    for i in 0u64..s.names.len() {
+        f.begin()
+        gallery_draw(mut s, mut f, true)
+        assert s.selected == i && terminal.cell_text(f.screen.grid, 22, 5) == "B"
+        assert gallery_update(mut s, pulse.Input { key: 106 })
+    }
+    assert s.selected == 0
+    assert gallery_update(mut s, pulse.Input { click: true, target: 1, y: 2 })
+    assert gallery_update(mut s, pulse.Input { key: 32 })
+    assert gallery_update(mut s, pulse.Input { key: 116 })
+    assert s.selected == 2 && s.value == 0 && s.alternate
+    assert !gallery_update(mut s, pulse.Input { key: 113 })
+}
+
+pub fn bench_gallery_switch(mut b: std.perf.Bencher) -> u64 {
+    let s = Gallery {}
+    let f = pulse.Frame.new(80, 24)
+    let sum = 0u64
+    while b.step() {
+        let _running = gallery_update(mut s, pulse.Input { key: 106 })
+        f.begin()
+        gallery_draw(mut s, mut f, true)
+        sum = sum.wrapping_add(s.selected)
+    }
+    sum
+}
+
+test "dropdown completes a filtered command" {
+    let d = pulse.Dropdown { options: ops_palette(), label: "Commands" }
+    for key in [terminal.KEY_ENTER, 114u32, 102] {
+        assert d.update(2, 3, pulse.Input { target: 2, key }) is .None
+    }
+    assert d.update(2, 3, pulse.Input { target: 2, key: terminal.KEY_ENTER }) is .Some(110)
+    assert !d.open && d.label == "Refresh sample"
+}
+
+pub fn bench_gallery_animation(mut b: std.perf.Bencher) -> u64 {
+    let s = Gallery { selected: 7 }
+    let f = pulse.Frame.new(80, 24)
+    let sum = 0u64
+    while b.step() {
+        let _running = gallery_update(mut s, pulse.Input { tick: true })
+        gallery_draw(mut s, mut f, false)
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 62, 3).a)
+    }
+    sum
+}
+
+pub fn bench_gallery_inspector(mut b: std.perf.Bencher) -> u64 {
+    let s = Gallery { inspect: true, selected: 5 }
+    let f = pulse.Frame.new(80, 24)
+    let sum = 0u64
+    while b.step() {
+        gallery_draw(mut s, mut f, false)
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 21, 2).a)
+    }
+    sum
+}

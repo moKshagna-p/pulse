@@ -2,17 +2,21 @@ namespace viewer
 
 struct OpsView {
     console: ops.Console = ops.Console {}
-    overlay: bool = false
-    dirty: bool = false
+    palette: pulse.Palette = ops_palette()
+    choosing: bool = false
 }
 
 fn ops_draw(mut view: OpsView, mut f: pulse.Frame, redraw: bool) {
-    let full = redraw || (view.overlay && (!view.console.help || view.dirty))
+    let overlay = view.console.help || view.choosing
+    let closed = if overlay { pulse.Rect {} } else { f.dismiss_modal() }
+    let full = redraw || closed.h > 0
     if full && !redraw { f.begin() }
-    view.overlay = view.console.help
-    if full || view.dirty || !view.overlay { ops_body(view.console, mut f, full) }
-    view.dirty = false
-    if view.overlay && f.area().w >= 64 && f.area().h >= 16 {
+    let changed = f.changed(1, f.area(), [view.console.tab, view.console.group, view.console.tick, if overlay { 1u64 } else { 0u64 }])
+    if full || changed || !overlay { ops_body(view.console, mut f, full) }
+    if view.choosing {
+        let body = f.modal(44, 9)
+        f.palette(3, body, mut view.palette)
+    } else if view.console.help && f.area().w >= 64 && f.area().h >= 16 {
         f.focus = 0
         let dialog = f.modal(36, 7)
         for line in ops.help_lines() {
@@ -46,6 +50,7 @@ fn ops_body(s: ops.Console, mut f: pulse.Frame, full: bool) {
     let side = f.panel_body(body.cols(20), "", full)
     f.text(side.rows(1), "Services", f.theme.accent)
     f.menu(2, side, s.groups, s.group)
+    if !f.changed(2, body, [s.tab, s.group, s.tick]) && !full { return }
     let table = f.panel_body(body, "", full)
     let widths: Vec<u64> = [table.w - 24, 8, 8, 8]
     let i = 0u64
@@ -57,10 +62,83 @@ fn ops_body(s: ops.Console, mut f: pulse.Frame, full: bool) {
 }
 
 fn ops_update(mut view: OpsView, move e: pulse.Input) -> bool {
-    if !view.console.help && e.key != 63 { view.dirty = true }
+    if view.choosing {
+        if e.key != 0 { e.target = 3 }
+        if e.key == terminal.KEY_ESCAPE || (e.resize && (e.area.w < 20 || e.area.h < 5)) {
+            view.choosing = false
+        } else if view.palette.update(3, e.area.center(44, 9).inset(1, 1).h, e) is .Some(key) {
+            view.choosing = false
+            return view.console.key(key)
+        }
+        return true
+    }
+    if !view.console.help && e.key == 58 && e.area.w >= 20 && e.area.h >= 5 {
+        view.choosing = true
+        view.palette.reset()
+        return true
+    }
     if !view.console.help && e.click {
         if e.target == 1 { view.console.tab = e.x / 16 }
         if e.target == 2 { view.console.group = e.y }
     }
     view.console.key(e.key)
+}
+
+fn ops_palette() -> pulse.Palette {
+    pulse.Palette.new([
+        .{ id: 116, title: "Next environment", shortcut: "t", hint: "", group: "Console" },
+        .{ id: 106, title: "Next service group", shortcut: "j", hint: "", group: "Services" },
+        .{ id: 107, title: "Previous service group", shortcut: "k", hint: "", group: "Services" },
+        .{ id: 110, title: "Refresh sample", shortcut: "n", hint: "", group: "Console" }
+    ])
+}
+
+test "console palette filters, accepts, cancels and restores the menu" {
+    let view = OpsView {}
+    let f = pulse.Frame.new(80, 24)
+    f.focus = 2
+    ops_draw(mut view, mut f, true)
+    for key in [58u32, 113, terminal.KEY_ENTER, terminal.KEY_BACKSPACE, 114, 102, terminal.KEY_ENTER] {
+        assert ops_update(mut view, f.route(terminal.Event.Key { code: key, kind: terminal.KEY_PRESS, mods: 0 }))
+        f.begin_incremental()
+        ops_draw(mut view, mut f, false)
+        if view.choosing { assert f.focus == 3 }
+    }
+    assert !view.choosing && view.console.tick == 1 && f.focus == 2
+    let reference = pulse.Frame.new(80, 24)
+    reference.focus = 2
+    ops_draw(mut view, mut reference, true)
+    assert f.matches(reference)
+    for key in [58u32, terminal.KEY_DOWN, terminal.KEY_ENTER, 58u32, terminal.KEY_ESCAPE] {
+        assert ops_update(mut view, pulse.Input { key, area: f.area() })
+    }
+    assert !view.choosing && view.console.group == 1
+}
+
+pub fn bench_ops_overlay(mut b: std.perf.Bencher) -> u64 {
+    let view = OpsView {}
+    let f = pulse.Frame.new(80, 24)
+    ops_draw(mut view, mut f, true)
+    view.choosing = true
+    let sum = 0u64
+    while b.step() {
+        f.begin_incremental()
+        ops_draw(mut view, mut f, false)
+        sum = sum.wrapping_add(f.focus)
+    }
+    sum
+}
+
+test "changing focus leaves cached service rows intact" {
+    let view = OpsView {}
+    let f = pulse.Frame.new(80, 24)
+    ops_draw(mut view, mut f, true)
+    let tab = f.route(terminal.Event.Key { code: terminal.KEY_TAB, kind: terminal.KEY_PRESS, mods: 0 })
+    assert ops_update(mut view, move tab)
+    f.begin_incremental()
+    ops_draw(mut view, mut f, false)
+    let fresh = pulse.Frame.new(80, 24)
+    fresh.focus = f.focus
+    ops_draw(mut view, mut fresh, true)
+    assert f.matches(fresh)
 }

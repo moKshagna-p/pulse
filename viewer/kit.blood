@@ -5,7 +5,6 @@ struct Painted {
     table: pulse.TableState = pulse.TableState.new()
     tick: u64 = 0
     tab: u64 = 0
-    confirm: bool = false
 }
 
 struct Kit {
@@ -30,13 +29,12 @@ fn can_confirm(r: pulse.Rect) -> bool { r.w >= 18 && r.h >= 6 }
 
 fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
     let old = s.previous
-    s.previous = Painted { table: s.table, tick: s.tick, tab: s.tab, confirm: s.confirm }
-    if !s.confirm { f.focus = 0 }
+    s.previous = Painted { table: s.table, tick: s.tick, tab: s.tab }
+    let dialog = if s.confirm { pulse.Rect {} } else { f.dismiss_modal() }
     let page = f.area()
     let small = compact(page)
     let (first, end) = s.table.visible_bounds(1000, job_rows(page))
-    let restore = old.confirm && !s.confirm
-    let dialog = f.confirm_bounds()
+    let restore = dialog.h > 0
     let sorted = old.table.sort != s.table.sort
     let card = page
     let track = pulse.Rect {}

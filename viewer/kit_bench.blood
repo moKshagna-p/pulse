@@ -16,3 +16,35 @@ pub fn bench_kit_selection(mut b: std.perf.Bencher) -> u64 {
     }
     sum
 }
+
+pub fn bench_palette_edit(mut b: std.perf.Bencher) -> u64 {
+    let palette = ops_palette()
+    let f = pulse.Frame.new(80, 24)
+    let sum = 0u64
+    while b.step() {
+        let key = if sum % 2 == 0 { 114u32 } else { terminal.KEY_BACKSPACE }
+        let _command = palette.update(3, 7, pulse.Input { target: 3, key })
+        f.begin_incremental()
+        let body = f.modal(44, 9)
+        f.palette(3, body, mut palette)
+        sum = sum.wrapping_add(f.focus)
+    }
+    sum
+}
+
+// Enforce a deterministic allocation ceiling in CI, independent of runner speed.
+@budget(max_heap_allocs: 3, max_buffer_copies: 0)
+priv fn selection_frame(mut app: Kit, mut f: pulse.Frame) {
+    let _running = kit_update(mut app, pulse.Input { key: 106, target: f.focus, area: f.area() })
+    f.begin_incremental()
+    kit_draw(mut app, mut f, false)
+}
+
+test "incremental selection stays within the measured allocation budget" {
+    let app = Kit {}
+    let f = pulse.Frame.new(120, 200)
+    f.begin()
+    kit_draw(mut app, mut f, true)
+    selection_frame(mut app, mut f)
+    assert app.table.selected == 1
+}

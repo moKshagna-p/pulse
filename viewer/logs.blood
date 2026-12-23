@@ -1,0 +1,138 @@
+namespace viewer
+
+struct Logs {
+    lines: pulse.TextLines
+    view: pulse.Viewport = pulse.Viewport {}
+    format: pulse.Format = .Plain
+    source: str = ""
+    markdown: Option<pulse.Markdown> = .None
+    live: bool = false
+    path: str = ""
+    tail: bool = false
+    error: bool = false
+    query: str = ""
+    editing: bool = false
+    filter: bool = false
+    hits: Vec<u64> = []
+    current: u64 = 0
+}
+
+fn Logs.rows(s: Logs) -> view pulse.TextLines {
+    if s.markdown is .Some(doc) { return doc.lines() }
+    s.lines
+}
+
+fn markdown_draw(mut s: Logs, mut f: pulse.Frame, full: bool) {
+    if !full { f.begin() }
+    if s.markdown.is_none() || s.view.width != f.area().w {
+        s.view.width = f.area().w
+        s.markdown = .Some(pulse.Markdown.new(s.source, s.view.width))
+        s.search()
+    }
+    draw(s, mut f)
+}
+
+fn Logs.count(s: Logs) -> u64 {
+    if s.filter && !s.query.is_empty() { s.hits.len() } else { s.rows().line_count() }
+}
+
+fn Logs.search(mut s: Logs) {
+    s.search_from(0)
+}
+
+fn Logs.search_from(mut s: Logs, first: u64) {
+    if first == 0 { s.hits.clear() }
+    else if !s.hits.is_empty() && s.hits[s.hits.len() - 1] >= first { s.hits.truncate(s.hits.len() - 1) }
+    if s.query.is_empty() { s.current = 0; return }
+    for i in first..s.rows().line_count() {
+        if s.rows().line_at(i).contains(s.query) { s.hits.push(i) }
+    }
+    if s.current >= s.hits.len() { s.current = 0 }
+}
+
+fn draw(s: Logs, mut f: pulse.Frame) {
+    let area = f.area()
+    let active = s.editing || !s.query.is_empty()
+    let body = area.rows(if (active || s.error) && area.h > 0 { area.h - 1 } else { area.h })
+    let v = s.view
+    v.height = body.h
+    v.seek(if s.tail { s.count() } else { v.top }, s.count())
+    if !active && s.format == .Plain { f.virtual_list(1, body, s.lines, v.top) }
+    else {
+        let _focused = f.register(1, body)
+        let i = v.top
+        while i < s.count() && body.h > 0 {
+            let index = if s.filter && !s.query.is_empty() { s.hits[i] } else { i }
+            let line = s.rows().line_at(index)
+            let row = body.rows(1)
+            if !s.query.is_empty() && line.contains(s.query) { f.text(row, line, f.theme.active) }
+            else if s.markdown is .Some(doc) { f.markdown_row(row, doc, index) }
+            else { f.document_line(row, line, s.format) }
+            i += 1
+        }
+        if !active { return }
+        let kind = if s.filter { "Filter" } else { "Search" }
+        f.text(area, "$kind: ${s.query}  [${s.hits.len()}]", f.theme.accent)
+    }
+    if s.error { f.text(area, "Read failed, retrying", f.theme.accent) }
+}
+
+fn update(mut s: Logs, move e: pulse.Input) -> bool {
+    s.view.height = e.area.h
+    if (s.editing || !s.query.is_empty()) && e.area.h > 0 { s.view.height -= 1 }
+    s.view.seek(if s.tail { s.count() } else { s.view.top }, s.count())
+    if e.key == terminal.KEY_ESCAPE && (s.editing || !s.query.is_empty()) {
+        s.editing = false
+        s.query = ""
+        s.search()
+    } else if s.editing {
+        if e.key == terminal.KEY_ENTER { s.editing = false }
+        else if e.edit(1, mut s.query) {
+            s.current = 0
+            s.search()
+            s.view.seek(if s.filter || s.hits.is_empty() { 0u64 } else { s.hits[0] }, s.count())
+        }
+    } else if e.key == 'q' || e.key == terminal.KEY_ESCAPE { return false }
+    else if e.key == '/' || e.key == 'f' {
+        s.tail = false
+        s.editing = true
+        s.filter = e.key == 'f'
+        s.query = ""
+        s.search()
+    } else if e.key == 'n' && !s.hits.is_empty() {
+        s.current = (s.current + 1) % s.hits.len()
+        s.view.seek(if s.filter { s.current } else { s.hits[s.current] }, s.count())
+    } else {
+        if e.key != 0 { s.tail = s.live && (e.key == 'G' || e.key == terminal.KEY_END) }
+        s.view.key(e.key, s.count())
+    }
+    true
+}
+
+test "inline search cycles, filters and clears" {
+    let s = Logs { lines: pulse.TextLines.new("one\ntwo\none\nend") }
+    for key in [47u32, 111, 110, terminal.KEY_ENTER, 110] {
+        assert update(mut s, pulse.Input { key, target: 1, area: pulse.Rect { h: 2 } })
+    }
+    assert s.view.top == 2
+    s.lines = pulse.TextLines.new("one\ntwo\none\nend\none")
+    s.search()
+    assert update(mut s, pulse.Input { key: 110, target: 1, area: pulse.Rect { h: 2 } })
+    assert s.view.top == 4
+    for key in [102u32, 119, terminal.KEY_ENTER] { assert update(mut s, pulse.Input { key, target: 1 }) }
+    assert s.count() == 1 && s.hits[0] == 1
+    assert update(mut s, pulse.Input { key: terminal.KEY_ESCAPE })
+    assert s.count() == 5
+}
+
+test "markdown search indexes rendered content and reflows on resize" {
+    let s = Logs { lines: pulse.TextLines.new(""), format: .Markdown,
+        source: "**alpha** bravo charlie delta echo foxtrot golf hotel", query: "bravo" }
+    let wide = pulse.Frame.new(80, 5)
+    markdown_draw(mut s, mut wide, true)
+    assert s.rows().line_count() == 1 && s.hits == [0u64]
+    let narrow = pulse.Frame.new(12, 10)
+    markdown_draw(mut s, mut narrow, true)
+    assert s.rows().line_count() > 1 && s.hits.len() == 1
+    assert s.rows().line_at(s.hits[0]).contains("bravo")
+}

@@ -1,0 +1,131 @@
+namespace viewer
+
+struct Feed {
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    dev: u64 = 0
+    ino: u64 = 0
+    sec: i64 = 0
+    nsec: i64 = 0
+    suffix: std.bytes.Bytes = std.bytes.Bytes.new()
+    done: bool = false
+}
+
+fn Feed.flush(mut input: Feed, mut s: Logs) {
+    let end = if input.done { input.pending.len() } else { std.bytes.utf8_safe_prefix_len(input.pending.view_of(), input.pending.len()) }
+    if end == 0 { return }
+    let first = s.lines.append(std.text.from_utf8_lossy(input.pending.view_range(0, end)))
+    input.pending.consume(end)
+    if !s.query.is_empty() { s.search_from(first) }
+}
+
+priv fn Feed.read_file(mut input: Feed, mut s: Logs) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(s.path, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0)?
+    defer { std.os.close_quiet(move fd) }
+    let stat = fd.fstat()?
+    if !(std.sys.stat_meta(stat).kind is .File) { fail std.os.Errno { code: std.os.EINVAL } }
+    let size = std.sys.stat_size(stat).to_u64()
+    let dev = std.sys.stat_dev(stat)
+    let ino = std.sys.stat_ino(stat)
+    let time = std.sys.stat_mtime(stat)
+    let reset = input.dev != dev || input.ino != ino || size < input.offset
+    if !reset && size == input.offset {
+        if input.sec == time.sec && input.nsec == time.nsec { return false }
+        reset = true
+    }
+    // Detect copy-truncate even when the replacement has already grown past our offset.
+    if !reset && input.suffix.len() > 0 {
+        let check: [u8; 64] = [0u8; 64]
+        let n = input.suffix.len()
+        reset = fd.pread(mut check[0..n], input.offset - n)? != n ||
+            std.bytes.common_prefix_len(check[0..n], input.suffix.view_of()) != n
+    }
+    let offset = if reset { 0u64 } else { input.offset }
+    let length = std.num.min<u64>(size - offset, 262144)
+    let data = std.bytes.Bytes.zeroed(length)
+    if length > 0 && fd.pread(mut data.slice_mut(0, length), offset)? != length { return false }
+    if reset {
+        input = Feed { dev, ino }
+        s.lines = pulse.TextLines.new("")
+        s.hits.clear()
+        s.current = 0
+    }
+    input.sec = time.sec
+    input.nsec = time.nsec
+    input.offset += length
+    input.suffix.clear()
+    input.suffix.push_bytes(data.view_range(length - std.num.min<u64>(64, length), length))
+    input.pending.push_bytes(data.view_of())
+    input.flush(mut s)
+    true
+}
+
+fn stream(mut h: terminal.Host, mut s: Logs) -> u8 needs { std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let size = h.size()
+    let f = pulse.Frame.new(size.ws_col, size.ws_row)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    let input = Feed {}
+    let deadline = h.now()
+    let dirty = true
+    loop {
+        if !input.done && h.now() >= deadline {
+            let delay = 100_000_000u64
+            if s.path.is_empty() {
+                let ready = std.os.term_poll(0, std.os.POLLIN, 0)
+                if ready < 0 && ready != -std.os.EINTR { return 1 }
+                if ready > 0 {
+                    let n = try { std.sys.Stdio.read_in(mut input.pending)? } catch { std.sys.IoError { .. } => return 1 }
+                    input.done = n == 0
+                    input.flush(mut s)
+                    dirty = true
+                }
+                delay = if ready > 0 { 1u64 } else { 16_000_000u64 }
+            } else {
+                let old = input.offset
+                let error = s.error
+                s.error = false
+                let changed = try { input.read_file(mut s)? } catch { std.os.Errno { .. } => { s.error = true; false } }
+                dirty = dirty || changed || error != s.error
+                if input.offset >= old + 262144 { delay = 1 }
+            }
+            deadline = if input.done { 0u64 } else { h.now() + delay }
+        }
+        if dirty {
+            f.begin()
+            draw(s, mut f)
+            rev += 1
+            let bytes = f.screen.present(rev)
+            if !h.show(mut f.screen, bytes) { return 1 }
+            dirty = false
+        }
+        let n = h.read(f.screen.wait_deadline(deadline), mut buf)
+        if n < 0 { return 1 }
+        f.screen.keys_from_host(h)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            let e = f.route(ev)
+            if e.key == 99 && (e.mods & terminal.MOD_CTRL) != 0 { return 0 }
+            if !update(mut s, move e) { return 0 }
+            dirty = true
+        }
+    }
+}
+
+test "stream retains split UTF-8, updates the last match and flushes malformed EOF" {
+    let s = Logs { lines: pulse.TextLines.new(""), query: "東京" }
+    let input = Feed {}
+    input.pending.push_bytes(b"\xe6\x9d")
+    input.flush(mut s)
+    assert s.count() == 0
+    input.pending.push_bytes(b"\xb1\xe4\xba\xac")
+    input.flush(mut s)
+    assert s.lines.line_at(0) == "東京" && s.hits == [0u64]
+    input.pending.push_bytes(b"\r\n\xf0\x9f")
+    input.flush(mut s)
+    assert s.hits == [0u64] && input.pending.len() == 2
+    input.done = true
+    input.flush(mut s)
+    assert s.count() == 2 && s.lines.line_at(1).contains("�")
+}
