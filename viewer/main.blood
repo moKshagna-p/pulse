@@ -78,7 +78,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
             return pulse.run_full(mut tick, services_draw, services_update)
         }
         if tasks {
-            let state = Tasks.new(std.sys.Fs.read_text(args[1])?)
+            let state = pulse.Checklist.new(pulse.TextLines.new(std.sys.Fs.read_text(args[1])?))
             return pulse.run(mut state, tasks_draw, tasks_update)
         }
         if !fast && args[0] == "--demo" {

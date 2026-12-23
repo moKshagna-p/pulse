@@ -1,53 +1,15 @@
 namespace viewer
 
-struct Tasks {
-    names: pulse.TextLines
-    done: Vec<bool>
-    selected: u64 = 0
-    top: u64 = 0
-    painted_top: u64 = 0
-    painted_selection: u64 = 0
-    toggled: Vec<u64> = []
-}
-
-fn Tasks.new(move text: str) -> Tasks {
-    let names = pulse.TextLines.new(move text)
-    let done = Vec.filled<bool>(names.line_count(), false)
-    Tasks { names: move names, done: move done }
-}
-
-fn tasks_draw(mut s: Tasks, mut f: pulse.Frame, full: bool) {
+fn tasks_draw(mut s: pulse.Checklist<pulse.TextLines>, mut f: pulse.Frame, full: bool) {
     let body = f.area()
     let title = body.rows(1)
     if full { f.text(title, "Tasks | j/k move | x toggle | q quit (session only)", f.theme.accent) }
-    let scroll = s.top != s.painted_top
-    if scroll && !full { f.clear_area(body) }
-    let i = s.top
-    while body.h > 0 && i < s.names.line_count() {
-        let row = body.rows(1)
-        if full || scroll || i == s.selected || i == s.painted_selection || s.toggled.contains(i) {
-            let prefix = if i == s.selected {
-                if s.done[i] { "> [x] " } else { "> [ ] " }
-            } else if s.done[i] { "  [x] " } else { "  [ ] " }
-            f.text(row.cols(6), prefix, f.theme.text)
-            if full || scroll { f.text(row, s.names.line_at(i), f.theme.text) }
-        }
-        i += 1
-    }
-    s.painted_top = s.top
-    s.painted_selection = s.selected
-    s.toggled.clear()
+    s.draw(mut f, 1, body, full)
 }
 
-fn tasks_update(mut s: Tasks, move e: pulse.Input) -> bool {
-    if e.key == 113 { return false }
-    if s.names.line_count() == 0 { return true }
-    if e.key == 106 && s.selected + 1 < s.names.line_count() { s.selected += 1 }
-    if e.key == 107 && s.selected > 0 { s.selected -= 1 }
-    if e.key == 120 { s.done[s.selected] = !s.done[s.selected]; s.toggled.push(s.selected) }
-    if s.selected < s.top { s.top = s.selected }
-    if e.area.h > 1 && s.selected >= s.top + e.area.h - 1 { s.top = s.selected + 2 - e.area.h }
-    true
+fn tasks_update(mut s: pulse.Checklist<pulse.TextLines>, move e: pulse.Input) -> bool {
+    let _changed = s.update(1, e)
+    e.key != 113
 }
 
 fn services_draw(tick: u64, mut f: pulse.Frame) {
@@ -69,7 +31,7 @@ fn services_update(mut tick: u64, move e: pulse.Input) -> bool {
 }
 
 test "batched toggles and scrolling into shorter task names match a fresh frame" {
-    let tasks = Tasks.new("long task name\n中\nx\ny")
+    let tasks = pulse.Checklist.new(pulse.TextLines.new("long task name\n中\nx\ny"))
     let patch = pulse.Frame.new(24, 4)
     let fresh = pulse.Frame.new(24, 4)
     tasks_draw(mut tasks, mut patch, true)
@@ -77,7 +39,7 @@ test "batched toggles and scrolling into shorter task names match a fresh frame"
     for batch in batches {
         let keys: [u8] = batch
         for key in keys {
-            assert tasks_update(mut tasks, pulse.Input { key: key.to_u32(), area: patch.area() })
+            assert tasks_update(mut tasks, pulse.Input { target: 1, key: key.to_u32(), area: patch.area() })
         }
         patch.begin_incremental()
         tasks_draw(mut tasks, mut patch, false)

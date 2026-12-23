@@ -12,16 +12,16 @@ pub fn bench_startup_tasks_init(mut b: std.perf.Bencher) -> u64 {
     assert text.len() > 0
     let sum = 0u64
     while b.step() {
-        let tasks = Tasks.new(text.clone())
-        sum = sum.wrapping_add(tasks.done.len())
+        let tasks = pulse.Checklist.new(pulse.TextLines.new(text.clone()))
+        sum = sum.wrapping_add(tasks.count())
     }
     sum
 }
 
 // Allocate a fresh screen and encode its first frame, without terminal I/O.
 pub fn bench_startup_tasks_frame(mut b: std.perf.Bencher) -> u64 {
-    let tasks = Tasks.new(task_fixture())
-    assert tasks.done.len() == 16384
+    let tasks = pulse.Checklist.new(pulse.TextLines.new(task_fixture()))
+    assert tasks.count() == 16384
     let sum = 0u64
     while b.step() {
         let f = pulse.Frame.new(200, 50)
