@@ -20,13 +20,14 @@ if [ "${1:-}" = "--verify" ]; then
     done
     export PYTHONDONTWRITEBYTECODE=1
     uv run bench/run.py --compact
+    uv run bench/run.py --outline
     exec uv run bench/run.py --async
 fi
 blood build viewer.main --release -o pulse
 if [ "${1:-}" = "--pages" ]; then
     exec uv run bench/pages.py
 fi
-if [ "${1:-}" = "--compact" ] || [ "${1:-}" = "--releases" ] || [ "${1:-}" = "--async" ]; then
+if [ "${1:-}" = "--outline" ] || [ "${1:-}" = "--compact" ] || [ "${1:-}" = "--releases" ] || [ "${1:-}" = "--async" ]; then
     PYTHONDONTWRITEBYTECODE=1 exec uv run bench/run.py "$@"
 fi
 blood build official.main --release -o bench/official/official

@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
+"""Run bench/run.sh [--outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
 
 import os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -90,7 +90,7 @@ def dashboard():
         yield ord("n") if tick else None, page
 
 
-def measure(app, args, events, steps, size, releases=0, warmup=0):
+def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q"):
     _, target = next(events)
     screen = Screen(size[1], size[0])
     stream = Stream(screen)
@@ -184,7 +184,7 @@ def measure(app, args, events, steps, size, releases=0, warmup=0):
         for event in events:
             frame(*event)
         rss = proc.memory_info().rss / 2**20
-        os.write(fd, b"q")
+        os.write(fd, quit_key)
         while select.select([fd], [], [], 2)[0] and os.read(fd, 65536):
             pass
         deadline = time.monotonic() + 3
@@ -247,6 +247,46 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--outline"]:
+        with open("lib/app.blood") as source:
+            text = source.read()
+        lines = text.splitlines()
+        declarations = [line for line in lines if line.startswith(
+            ("pub struct ", "struct ", "fn ", "pub fn ", "priv fn ", "test ",
+             "impl ", "enum ", "pub enum ", "trait ", "pub trait "))]
+        copies = 256
+
+        def search_frames(rows):
+            def page(query):
+                matches = [line for line in rows if query in line]
+                count = len(matches) * copies
+                body = [((">>" if i == 0 else "  ") + line)[:80].rstrip()
+                        for i, line in enumerate((matches * 6)[:6])]
+                return ["> " + (query or "Type to filter"), *body,
+                        f"{count} matches   ↑↓ select   Enter open   Esc quit"]
+
+            initial, filtered = page(""), page("F")
+            yield None, initial
+            for _ in range(60):
+                yield ord("F"), filtered
+                yield 127, initial
+            yield ord("F"), filtered
+            start = lines.index(next(line for line in rows if "F" in line))
+            yield 13, [line[:80].rstrip() for line in lines[start:start + 8]]
+
+        with tempfile.NamedTemporaryFile(mode="w") as fixture:
+            fixture.write(text * copies)
+            fixture.flush()
+            cases = [(app, "--find", lines) for app in ["./pulse", *sys.argv[2:]]]
+            cases.append(("./pulse", "--outline", declarations))
+            for round_id in range(len(cases)):
+                for app, mode, rows in cases[round_id:] + cases[:round_id]:
+                    run = measure(app, [mode, fixture.name], search_frames(rows), 120,
+                                  (8, 80), quit_key=b"\x03")
+                    print(app, mode, "CPU us/action, startup ms, frame p95 us",
+                          *(round(run[i], 2) for i in (0, 4, -1)))
+        sys.exit(0)
+
     if sys.argv[1:] == ["--compact"]:
         from kit import compact_frames
 

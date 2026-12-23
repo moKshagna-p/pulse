@@ -101,6 +101,10 @@ test "outline filters declarations and opens the original source row" {
     assert s.picker.count() == 2
     assert navigate(mut s, pulse.Input { area: area, target: 1, key: 'c' })
     assert s.picker.count() == 1
+    let f = pulse.Frame.new(90, 8)
+    browse(s, mut f)
+    assert terminal.cell_text(f.screen.grid, 52, 0) == "5"
+    assert terminal.cell_text(f.screen.grid, 46, 3) == "p"
     assert navigate(mut s, pulse.Input { area: area, target: 1, key: terminal.KEY_ENTER })
     assert s.context && s.view.top == 4
     assert navigate(mut s, pulse.Input { area: area, key: terminal.KEY_ESCAPE })
