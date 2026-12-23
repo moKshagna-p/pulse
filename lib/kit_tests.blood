@@ -81,3 +81,33 @@ test "retained panel clears old text without damaging its border or title" {
     assert terminal.cell_text(f.screen.grid, 0, 1) == "│"
     assert terminal.cell_text(f.screen.grid, 3, 1) == " "
 }
+
+test "command filtering preserves tied indices, group fallback and output reuse" {
+    let commands: Vec<CommandSpec> = [
+        .{ id: 4, title: "other", group: "run", hint: "", shortcut: "" },
+        .{ id: 3, title: "run", group: "", hint: "", shortcut: "" },
+        .{ id: 2, title: "run", group: "run", hint: "", shortcut: "" },
+        .{ id: 1, title: "stop", group: "", hint: "", shortcut: "" },
+    ]
+    let hits: Vec<u64> = []
+    filter_commands(commands, "run", mut hits)
+    assert hits.len() == 3 && hits[0] == 1 && hits[1] == 2 && hits[2] == 0
+    filter_commands(commands, "missing", mut hits)
+    assert hits.is_empty()
+    filter_commands(commands, "", mut hits)
+    assert hits.len() == 4 && hits[0] == 0 && hits[3] == 3
+}
+
+test "dense command ranks preserve input order within each score" {
+    let commands: Vec<CommandSpec> = []
+    for i in 0u64..300 {
+        let name = if i % 2 == 0 { "open file" } else { "open" }
+        commands.push(CommandSpec { id: i.to_u32(), title: name, group: "", hint: "", shortcut: "" })
+    }
+    let hits: Vec<u64> = []
+    filter_commands(commands, "open", mut hits)
+    assert hits.len() == 300
+    for i in 0u64..150 {
+        assert hits[i] == 2 * i + 1 && hits[i + 150] == 2 * i
+    }
+}

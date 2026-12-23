@@ -83,6 +83,7 @@ priv fn command_try_score(mut m: fuzzy.Matcher, cmds: Vec<CommandSpec>, idx: u64
     let spec = cmds[idx]
     match score_one(mut m, query, spec.title) {
         .Some(value) => .Some(value),
+        .None if spec.group.is_empty() => .None,
         .None => match score_one(mut m, query, spec.group) {
             .Some(value) => .Some(value - 768),
             .None => .None,
@@ -90,50 +91,43 @@ priv fn command_try_score(mut m: fuzzy.Matcher, cmds: Vec<CommandSpec>, idx: u64
     }
 }
 
-/// Stably sorts matching command indices in `out` (with `scores[idx]`) by descending score,
-/// preserving original index order on ties, in O(M log M) time and O(M) scratch space.
-priv fn sort_matches(mut out: Vec<u64>, scores: Vec<i64>) {
-    let m = out.len()
-    if m <= 1 { return }
-    let tmp = Vec.filled<u64>(m, 0)
-    let width = 1u64
-    while width < m {
-        let left = 0u64
-        while left < m {
-            let mid = if m - left > width { left + width } else { m }
-            let right = if m - mid > width { mid + width } else { m }
-            let i = left
-            let j = mid
-            let k = left
-            while i < mid && j < right {
-                let si = scores[out[i]]
-                let sj = scores[out[j]]
-                if si >= sj {
-                    tmp[k] = out[i]
-                    i += 1
-                } else {
-                    tmp[k] = out[j]
-                    j += 1
-                }
-                k += 1
-            }
-            while i < mid {
-                tmp[k] = out[i]
-                i += 1
-                k += 1
-            }
-            while j < right {
-                tmp[k] = out[j]
-                j += 1
-                k += 1
-            }
-            left = right
-        }
-        for p in 0..m {
-            out[p] = tmp[p]
-        }
-        width = width * 2
+@derive(Copy)
+priv struct CommandHit { index: u64, score: i64 }
+
+// Turn bucket sizes into write positions. Iterating hits forward preserves ties.
+priv fn prefix_offsets(mut offsets: Vec<u64>) -> u64 {
+    let size = 0u64
+    for i in 0u64..offsets.len() {
+        let count = offsets[i]
+        offsets[i] = size
+        size += count
     }
+    size
+}
+
+priv fn dense_commands(hits: [CommandHit], mut out: Vec<u64>) -> bool {
+    let high = hits[0].score
+    let low = high
+    for h in hits {
+        if h.score > high { high = h.score }
+        if h.score < low { low = h.score }
+    }
+    if high > low.saturating_add(131071) { return false }
+    let span = (high - low).to_u64() + 1
+    if span > hits.len * 8 { return false }
+    let offsets = Vec.filled<u64>(span, 0)
+    out.reserve(hits.len)
+    for h in hits {
+        offsets[(high - h.score).to_u64()] += 1
+        out.push(0)
+    }
+    let _size = prefix_offsets(mut offsets)
+    for h in hits {
+        let key = (high - h.score).to_u64()
+        out[offsets[key]] = h.index
+        offsets[key] += 1
+    }
+    true
 }
 
 /// Clears `out` and pushes matching command indices in descending score order (stable).
@@ -145,15 +139,18 @@ pub fn filter_commands(cmds: Vec<CommandSpec>, query: str, mut out: Vec<u64>) {
         for i in 0..n { out.push(i) }
         return
     }
-    let scores = Vec.filled<i64>(n, 0)
+    let hits: Vec<CommandHit> = []
     let m = fuzzy.Matcher.new(fuzzy.CaseMode.Insensitive)
     for i in 0..n {
         if command_try_score(mut m, cmds, i, query) is .Some(value) {
-            scores[i] = value
-            out.push(i)
+            hits.push(CommandHit { index: i, score: value })
         }
     }
-    sort_matches(mut out, scores)
+    if hits.len() >= 128 && dense_commands(hits.view_of(), mut out) { return }
+    hits.sort_unstable_by(|a: CommandHit, b: CommandHit| -> Ordering {
+        if a.score == b.score { a.index.cmp(b.index) } else { b.score.cmp(a.score) }
+    })
+    for hit in hits { out.push(hit.index) }
 }
 
 pub const KEY_MOD_MASK: u8 = 0x3fu8
