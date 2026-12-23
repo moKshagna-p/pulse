@@ -38,9 +38,44 @@ pub fn Frame.menu(mut f: Frame, id: u64, area: Rect, names: Vec<str>, selected: 
 /// Draw last. Drop underlying hit targets and register dialog controls inside the returned area.
 pub fn Frame.modal(mut f: Frame, width: u64, height: u64) -> Rect {
     let r = f.area().center(width, height)
-    for target in f.targets { if target.id == f.focus { f.focus = 0; break } }
+    f.overlay = r
+    for target in f.targets {
+        if target.id == f.focus {
+            f.return_focus = f.focus
+            f.focus = 0
+            break
+        }
+    }
     f.targets.clear()
     terminal.hide_cursor(mut f.screen.grid)
     terminal.clear_rect(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), f.theme.text)
     f.panel(r, "")
+}
+
+/// Call before drawing the underlying controls when the modal is closed.
+/// A full pass already repaints the area. An incremental pass consumes it once.
+pub fn Frame.dismiss_modal(mut f: Frame) -> Rect {
+    let area = f.overlay
+    f.overlay = Rect {}
+    if f.return_focus != 0 {
+        f.focus = f.return_focus
+        f.return_focus = 0
+    }
+    area
+}
+
+test "closing a modal restores non-first focus and reports damage once" {
+    let f = Frame.new(40, 12)
+    f.focus = 2
+    assert !f.register(1, f.area())
+    assert f.register(2, f.area())
+    let _body = f.modal(16, 6)
+    assert f.register(3, f.area())
+    f.begin_incremental()
+    let _again = f.modal(16, 6)
+    assert f.register(3, f.area())
+    f.begin_incremental()
+    assert f.dismiss_modal() == Rect { x: 12, y: 3, w: 16, h: 6 }
+    assert f.focus == 2
+    assert f.dismiss_modal() == Rect {}
 }

@@ -61,7 +61,18 @@ test "nested splits saturate without overlapping" {
 pub enum Axis { Horizontal, Vertical }
 
 @derive(Copy)
-pub enum Size { Fixed { cells: u16 }, Flex { weight: u16 } }
+pub enum Size {
+    Fixed { cells: u16 },
+    Percent { percent: u8, min: u16, max: u16 },
+    Flex { weight: u16 }
+}
+
+// Measure against the gap-free span. The upper bound wins for inverted limits.
+fn bounded_span(span: u64, percent: u8, min: u16, max: u16) -> u64 {
+    let pct = smaller(percent.to_u64(), 100)
+    let n = span / 100 * pct + span % 100 * pct / 100
+    smaller(if n < min.to_u64() { min.to_u64() } else { n }, max.to_u64())
+}
 
 // Fixed tracks take priority. Redistribute rounding remainders across later tracks.
 pub fn Rect.split(r: Rect, axis: Axis, tracks: Vec<Size>, gap: u16) -> Vec<Rect> {
@@ -71,17 +82,27 @@ pub fn Rect.split(r: Rect, axis: Axis, tracks: Vec<Size>, gap: u16) -> Vec<Rect>
     let free = if horizontal { r.w } else { r.h }
     let space = gap.to_u64()
     free -= smaller(free, (tracks.len() - 1) * space)
+    let span = free
+    let requested = 0u64
     let weight_sum = 0u64
     for track in tracks {
         match track {
             Size.Fixed { cells } => free -= smaller(free, cells.to_u64()),
+            Size.Percent { percent, min, max } => requested += bounded_span(span, percent, min, max),
             Size.Flex { weight } => weight_sum += weight.to_u64()
         }
     }
+    let budget = smaller(requested, free)
+    free -= budget
     let body = r
     for track in tracks {
         let n = match track {
             Size.Fixed { cells } => cells.to_u64(),
+            Size.Percent { percent, min, max } => {
+                let size = smaller(budget, bounded_span(span, percent, min, max))
+                budget -= size
+                size
+            },
             Size.Flex { weight } => {
                 let size = if weight_sum == 0 { 0u64 } else { free * weight.to_u64() / weight_sum }
                 free -= size
@@ -122,4 +143,20 @@ test "optional tracks collapse without consuming primary content" {
     assert r.trailing_cols(5, 8).w == 0
     assert r.trailing_cols(4, 8) == Rect { x: 11, y: 2, w: 4, h: 5 }
     assert r.w == 8 && !r.contains(11, 2)
+}
+
+test "bounded percentages reserve fixed tracks first and flex takes the remainder" {
+    let tracks: Vec<Size> = [.Percent { percent: 25, min: 8, max: 24 }, .Flex { weight: 1 }, .Fixed { cells: 5 }]
+    for w in 0u64..202 {
+        let r = Rect { w, h: w }
+        let cols = r.split(.Horizontal, tracks, 1)
+        let rows = r.split(.Vertical, tracks, 1)
+        assert cols[0].w == rows[0].h && cols[1].w == rows[1].h
+        assert cols[2].x + cols[2].w == w
+        if w >= 7 { assert cols[2].w == 5 }
+        if w == 12 { assert cols[0].w == 5 }
+        if w == 22 { assert cols[0].w == 8 }
+        if w == 82 { assert cols[0].w == 20 }
+        if w == 201 { assert cols[0].w == 24 }
+    }
 }

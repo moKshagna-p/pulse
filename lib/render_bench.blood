@@ -29,3 +29,15 @@ pub fn bench_sparse_scroll(mut b: std.perf.Bencher) -> u64 {
     }
     sum
 }
+
+pub fn bench_responsive_split(mut b: std.perf.Bencher) -> u64 {
+    let tracks: Vec<Size> = [.Percent { percent: 25, min: 8, max: 24 }, .Flex { weight: 1 }, .Fixed { cells: 5 }]
+    let r = Rect { h: 24 }
+    let sum = 0u64
+    while b.step() {
+        r.w = (r.w + 1) % 201
+        let parts = r.split(.Horizontal, tracks, 1)
+        sum = sum.wrapping_add(parts[1].w)
+    }
+    sum
+}

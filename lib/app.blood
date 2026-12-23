@@ -6,6 +6,8 @@ pub struct Input {
     pub mods: u8 = 0
     pub target: u64 = 0
     pub click: bool = false
+    /// Captured drags use absolute screen coordinates. Clicks use target-relative coordinates.
+    pub drag: bool = false
     pub x: u64 = 0
     pub y: u64 = 0
     pub tick: bool = false
@@ -16,12 +18,19 @@ pub struct Input {
 @derive(Copy, Eq)
 struct Target { id: u64, area: Rect }
 
+struct Watch { id: u64, area: Rect, values: Vec<u64>, pass: u64, theme: Theme }
+
 pub struct Frame {
+    watches: Vec<Watch> = []
+    pass: u64 = 0
     pub theme: Theme = Theme {}
     pub screen: terminal.Screen
     pub interval_ms: u32 = 0
     pub focus: u64 = 0
+    capture: u64 = 0
     targets: Vec<Target>
+    overlay: Rect = Rect {}
+    return_focus: u64 = 0
 }
 
 pub fn Frame.new(w: u16, h: u16) -> Frame {
@@ -48,6 +57,8 @@ pub fn Frame.matches(f: Frame, other: Frame) -> bool {
 }
 
 pub fn Frame.begin(mut f: Frame) {
+    f.watches.clear()
+    f.overlay = Rect {}
     terminal.clear(mut f.screen.grid)
     terminal.hide_cursor(mut f.screen.grid)
     f.targets.clear()
@@ -94,6 +105,13 @@ pub fn Frame.route(mut f: Frame, ev: terminal.Event) -> Input {
         terminal.Event.Mouse { kind, button, col, row, .. } => {
             let x = col.to_u64()
             let y = row.to_u64()
+            if kind == terminal.MOUSE_PRESS || kind == terminal.MOUSE_RELEASE { f.capture = 0 }
+            if kind == terminal.MOUSE_DRAG && f.capture != 0 {
+                for target in f.targets {
+                    if target.id == f.capture { return Input { target: f.capture, drag: true, x, y, ..e } }
+                }
+                f.capture = 0
+            }
             let i = f.targets.len()
             while i > 0 {
                 i -= 1
@@ -103,6 +121,7 @@ pub fn Frame.route(mut f: Frame, ev: terminal.Event) -> Input {
                     e.x = x - t.area.x
                     e.y = y - t.area.y
                     if kind == terminal.MOUSE_PRESS && button == 0 {
+                        f.capture = t.id
                         f.focus = t.id
                         e.click = true
                     }
@@ -119,6 +138,9 @@ pub fn Frame.route(mut f: Frame, ev: terminal.Event) -> Input {
 
 /// Retain cells only. Re-register targets and the cursor on every pass.
 pub fn Frame.begin_incremental(mut f: Frame) {
+    let pass = f.pass
+    if !f.watches.is_empty() { f.watches.retain({ w => w.pass == pass }) }
+    f.pass = pass.wrapping_add(1)
     terminal.reset_clips(mut f.screen.grid)
     terminal.hide_cursor(mut f.screen.grid)
     f.targets.clear()
@@ -127,7 +149,7 @@ pub fn Frame.begin_incremental(mut f: Frame) {
 fn Input.targets(e: Input, id: u64) -> bool { id != 0 && e.target == id }
 
 fn Input.actionable(e: Input) -> bool {
-    e.key != 0 || e.click || e.resize
+    e.key != 0 || e.click || e.drag || e.resize
 }
 
 fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
@@ -223,4 +245,59 @@ fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) ->
     let status = terminal.Host.close(move host)
     if status != 0 { return 1 }
     result
+}
+
+/// Call once per stable region each pass. Re-register interactive targets even on a cache hit.
+/// Repaint the parent on layout changes to erase vacated cells.
+pub fn Frame.changed(mut f: Frame, id: u64, area: Rect, move values: Vec<u64>) -> bool {
+    for i in 0u64..f.watches.len() {
+        if f.watches[i].id != id { continue }
+        let dirty = f.watches[i].theme != f.theme || f.watches[i].area != area || f.watches[i].values != values
+        f.watches[i] = Watch { id, area, values: move values, pass: f.pass, theme: f.theme }
+        return dirty
+    }
+    f.watches.push(Watch { id, area, values: move values, pass: f.pass, theme: f.theme })
+    true
+}
+
+test "reactive regions invalidate on changes, gaps and full passes" {
+    let f = Frame.new(16, 4)
+    let r = f.area()
+    assert f.changed(1, r, [1])
+    assert f.changed(2, r, [2])
+    f.begin_incremental()
+    assert !f.changed(1, r, [1])
+    assert f.changed(2, r, [3])
+    f.begin_incremental()
+    assert f.changed(1, Rect {}, [1])
+    f.begin_incremental()
+    assert f.watches.len() == 1
+    assert f.changed(2, r, [3])
+    f.begin_incremental()
+    f.theme = Theme.amber()
+    assert f.changed(2, r, [3])
+    f.begin()
+    assert f.changed(2, r, [3])
+}
+
+/// Draw last to inspect registration order without intercepting input.
+pub fn Frame.inspector(mut f: Frame, area: Rect) {
+    let body = f.surface(area, f.theme.text)
+    f.text(body.rows(1), "Focus ${f.focus}  Targets ${f.targets.len()}", f.theme.accent)
+    for i in 0u64..f.targets.len() {
+        if body.h == 0 { break }
+        let t = f.targets[i]
+        let r = t.area
+        let style = if t.id == f.focus { f.theme.active } else { f.theme.text }
+        f.text(body.rows(1), "#${t.id}  ${r.x},${r.y}  ${r.w}x${r.h}", style)
+    }
+}
+
+test "inspector shows clipped targets without stealing focus" {
+    let f = Frame.new(24, 4)
+    assert f.register(7, Rect { x: 21, w: 10, h: 8 })
+    f.inspector(f.area())
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "7"
+    assert terminal.cell_text(f.screen.grid, 10, 1) == "3"
+    assert f.focus == 7 && f.targets.len() == 1
 }
