@@ -1,0 +1,33 @@
+namespace viewer
+
+fn task_fixture() -> str {
+    let data = std.bytes.Bytes.new()
+    for i in 0u64..16384 { data.push_str("Review change #$i in payments\n") }
+    data.to_str() ?? ""
+}
+
+// Include the input copy and task state, exclude disk I/O.
+pub fn bench_startup_tasks_init(mut b: std.perf.Bencher) -> u64 {
+    let text = task_fixture()
+    assert text.len() > 0
+    let sum = 0u64
+    while b.step() {
+        let tasks = Tasks.new(text.clone())
+        sum = sum.wrapping_add(tasks.done.len())
+    }
+    sum
+}
+
+// Allocate a fresh screen and encode its first frame, without terminal I/O.
+pub fn bench_startup_tasks_frame(mut b: std.perf.Bencher) -> u64 {
+    let tasks = Tasks.new(task_fixture())
+    assert tasks.done.len() == 16384
+    let sum = 0u64
+    while b.step() {
+        let f = pulse.Frame.new(200, 50)
+        f.begin()
+        tasks_draw(mut tasks, mut f, true)
+        sum = sum.wrapping_add(f.screen.present(1))
+    }
+    sum
+}

@@ -1,0 +1,17 @@
+namespace viewer
+
+// Encode a full page without file reads, terminal writes or input latency.
+pub fn bench_ascii_page(mut b: std.perf.Bencher) -> u64 {
+    let text = std.bytes.Bytes.new()
+    for i in 0u64..31 { text.push_str("0000001  12:00:00  GET   /v1/items      200   78 ms\n") }
+    let lines = pulse.TextLines.new(text.to_str() ?? "")
+    assert lines.line_count() == 31
+    let view = pulse.Viewport { width: 95, height: 31 }
+    let out = std.bytes.Bytes.new()
+    let sum = 0u64
+    while b.step() {
+        view.draw_source(lines, 31, false, mut out)
+        sum = sum.wrapping_add(out.len())
+    }
+    sum
+}

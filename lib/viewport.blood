@@ -26,7 +26,24 @@ pub fn Viewport.key(mut v: Viewport, key: u32, count: u64) {
 // Fixed-width printable ASCII keeps column clipping safe for untrusted logs.
 fn row(mut out: std.bytes.Bytes, line: str, width: u64) {
     let i = 0u64
-    while i < width && i < line.len() {
+    let bytes: [u8] = line
+    let end = if width < line.len() { width } else { line.len() }
+    if end >= 32 {
+        let low = std.simd.u8x32.splat(32u8)
+        let high = std.simd.u8x32.splat(127u8)
+        // Overlap the last block so even a short tail is checked before copying.
+        loop {
+            let block = std.simd.u8x32.load(bytes, i)
+            if ((block < low) | (block >= high)).bitmask() != 0 { break }
+            if i == end - 32 {
+                out.push_bytes(bytes[0..end])
+                return
+            }
+            i = if end - i < 64 { end - 32 } else { i + 32 }
+        }
+        i = 0
+    }
+    while i < end {
         let c = line.byte(i)
         out.push_byte(if c >= 32 && c <= 126 { c } else { 63u8 })
         i += 1
@@ -37,28 +54,34 @@ pub fn Viewport.draw(v: Viewport, lines: Vec<str>, previous: u64, refresh: bool,
     v.draw_source(lines, previous, refresh, mut out)
 }
 
-// For immutable rows a one-line scroll only exposes one new row.
+// Immutable overlapping pages only need the newly exposed rows.
 pub fn Viewport.draw_source<T: Lines>(v: Viewport, lines: T, previous: u64, refresh: bool, mut out: std.bytes.Bytes) {
     out.clear()
     if v.height == 0 || v.width == 0 || (!refresh && previous == v.top) { return }
     out.push_str("\x1b[H")
     let count = lines.line_count()
-    if !refresh && v.top > 0 && previous == v.top - 1 && v.top < count && v.height <= count - v.top {
-        out.push_str("\x1b[M\x1b[")
-        out.push_u64(v.height)
-        out.push_str("H")
-        row(mut out, lines.line_at(v.top + v.height - 1), v.width)
-    } else if !refresh && v.top < count && previous == v.top + 1 {
-        out.push_str("\x1b[L")
-        row(mut out, lines.line_at(v.top), v.width)
+    let down = v.top > previous
+    let delta = if down { v.top - previous } else { previous - v.top }
+    let first = 0u64
+    let end = if v.top < count { smaller(v.height, count - v.top) } else { 0u64 }
+    if !refresh && delta < v.height && end == v.height && previous <= count - v.height {
+        out.push_str("\x1b[")
+        if delta > 1 { out.push_u64(delta) }
+        if down {
+            first = v.height - delta
+            out.push_str("M\x1b[")
+            out.push_u64(first + 1)
+            out.push_str("H")
+        } else {
+            end = delta
+            out.push_str("L")
+        }
     } else {
         out.push_str("\x1b[2J")
-        let i = 0u64
-        while i < v.height && v.top < count && i < count - v.top {
-            if i > 0 { out.push_str("\r\n") }
-            row(mut out, lines.line_at(v.top + i), v.width)
-            i += 1
-        }
+    }
+    for i in first..end {
+        if i > first { out.push_str("\r\n") }
+        row(mut out, lines.line_at(v.top + i), v.width)
     }
 }
 
@@ -86,4 +109,49 @@ test "page and jump with a partial final page" {
     v.key(103, 51)
     v.key(107, 51)
     assert v.top == 0
+}
+
+test "ASCII page output matches bytewise clipping across vector boundaries" {
+    let block = "0123456789abcdef0123456789abcdef"
+    let cases: Vec<str> = ["$block$block$block", "\x1b$block$block", "$block\x7f$block", "$block$block中", "$block\t"]
+    for line in cases {
+        for width in 0u64..98 {
+            let expected = std.bytes.Bytes.new()
+            let actual = std.bytes.Bytes.new()
+            let i = 0u64
+            while i < width && i < line.len() {
+                let c = line.byte(i)
+                expected.push_byte(if c >= 32 && c <= 126 { c } else { 63u8 })
+                i += 1
+            }
+            row(mut actual, line, width)
+            assert actual.to_str()? == expected.to_str()?
+        }
+    }
+}
+
+test "overlapping scrolls emit only exposed rows and refresh repaints everything" {
+    let lines = TextLines.new("a\nb\nc\nd\ne\nf")
+    let v = Viewport { width: 8, height: 4 }
+    let out = std.bytes.Bytes.new()
+    v.key(terminal.KEY_PAGE_DOWN, lines.line_count())
+    v.draw_source(lines, 0, false, mut out)
+    assert out.to_str()? == "\x1b[H\x1b[2M\x1b[3He\r\nf"
+    v.key(terminal.KEY_PAGE_UP, lines.line_count())
+    v.draw_source(lines, 2, false, mut out)
+    assert out.to_str()? == "\x1b[H\x1b[2La\r\nb"
+    v.draw_source(lines, 2, true, mut out)
+    assert out.to_str()? == "\x1b[H\x1b[2Ja\r\nb\r\nc\r\nd"
+}
+
+test "scrolling from an incomplete page clears stale rows" {
+    let lines = TextLines.new("a\nb\nc\nd")
+    let v = Viewport { width: 8, height: 3, top: 1 }
+    let out = std.bytes.Bytes.new()
+    v.draw_source(lines, 2, false, mut out)
+    assert out.to_str()? == "\x1b[H\x1b[2Jb\r\nc\r\nd"
+    v.height = 5
+    v.top = 0
+    v.draw_source(lines, 1, false, mut out)
+    assert out.to_str()? == "\x1b[H\x1b[2Ja\r\nb\r\nc\r\nd"
 }

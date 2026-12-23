@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run with uv run bench/run.py from pulse/ after building the programs, or run bench/run.sh --blood for the paired comparison."""
+"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages]."""
 
 import os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -30,20 +30,11 @@ class Stream(pyte.ByteStream):
 kit_only = sys.argv[1:] == ["--kit"]
 blood_only = kit_only or sys.argv[1:] == ["--blood"]
 ops_only = sys.argv[1:] == ["--ops"]
-rounds = 4 if ops_only else 6 if blood_only else 3
-apps = (
-    {"Pulse": "./pulse", "Blood tui": "bench/official/official"}
-    if blood_only
-    else {
-        "Pulse": "./pulse",
-        "Ratatui": "bench/rat/target/release/rat",
-        "Bubble Tea": "bench/tea/tea",
-    }
-)
-
-
-if ops_only:
-    apps["Blood tui"] = "bench/official/official"
+startup_only = sys.argv[1:] == ["--startup"]
+apps = {"Pulse": "./pulse", "Blood TUI": "bench/official/official"}
+if not blood_only:
+    apps["Ratatui"] = "bench/rat/target/release/rat"
+    apps["Bubble Tea"] = "bench/tea/tea"
 
 
 def row(i):
@@ -69,19 +60,19 @@ def task(i):
     return f"Review change #{i + 1} in {('payments', 'search', 'gateway', 'inventory')[i % 4]}"
 
 
-def checklist():
+def checklist(height=24, keys=b"jjx" * 40 + b"kkx" * 40):
     selected = top = 0
     done = set()
-    for key in [None, *((b"jjx" * 40) + (b"kkx" * 40))]:
+    for key in [None, *keys]:
         if key == 106:
             selected += 1
         if key == 107:
             selected -= 1
         if key == 120:
             done.symmetric_difference_update([selected])
-        top = max(min(top, selected), selected - 22)
+        top = max(min(top, selected), selected - height + 2)
         page = ["Tasks | j/k move | x toggle | q quit (session only)"]
-        for i in range(top, top + 23):
+        for i in range(top, top + height - 1):
             page.append(
                 f"{'>' if i == selected else ' '} [{'x' if i in done else ' '}] {task(i)}"
             )
@@ -100,6 +91,9 @@ def dashboard():
 
 
 def measure(app, args, events, steps, size):
+    _, target = next(events)
+    screen = Screen(size[1], size[0])
+    stream = Stream(screen)
     started = time.perf_counter_ns()
     pid, fd = pty.fork()
     if not pid:
@@ -107,8 +101,6 @@ def measure(app, args, events, steps, size):
         os.environ["TERM"] = "xterm-256color"
         os.execl(app, app, *args)
     proc = psutil.Process(pid)
-    screen = Screen(size[1], size[0])
-    stream = Stream(screen)
 
     def cpu():
         t = proc.cpu_times()
@@ -117,8 +109,7 @@ def measure(app, args, events, steps, size):
     def frame(key, target):
         total = 0
         start = time.perf_counter_ns()
-        if key is not None:
-            os.write(fd, bytes([key]))
+        os.write(fd, bytes([key]))
         while True:
             if not select.select([fd], [], [], 2)[0]:
                 raise RuntimeError(
@@ -142,24 +133,60 @@ def measure(app, args, events, steps, size):
                 return first / 1000, total
 
     try:
-        _, startup_bytes = frame(*next(events))
-        startup = (time.perf_counter_ns() - started) / 1e6
+        # Timestamp PTY reads before replay. Exclude the quiet interval and pyte.
+        startup = None
+        startup_bytes = 0
+        deadline = time.monotonic() + 2
+        while startup is None:
+            chunks = []
+            while time.monotonic() < deadline:
+                if not select.select([fd], [], [], 0.025)[0]:
+                    break
+                data = os.read(fd, 65536)
+                if not data:
+                    raise RuntimeError(f"{app} exited during startup")
+                chunks.append((time.perf_counter_ns(), data))
+            for received, data in chunks:
+                stream.feed(data)
+                startup_bytes += len(data)
+                if [s.rstrip() for s in screen.display] == target:
+                    if startup is None:
+                        startup = (received - started) / 1e6
+                else:
+                    startup = None
+            if startup is None and time.monotonic() >= deadline:
+                raise RuntimeError((app, "incomplete startup screen", screen.display[:2]))
+        initial_rss = proc.memory_info().rss / 2**20
         delays, sizes = [], []
         before = cpu()
         for _ in range(steps):
             delay, size = frame(*next(events))
             delays.append(delay)
             sizes.append(size)
-        cost = (cpu() - before) * 1e6 / steps
+        cost = (cpu() - before) * 1e6 / steps if steps else 0
         for event in events:
             frame(*event)
         rss = proc.memory_info().rss / 2**20
         os.write(fd, b"q")
         while select.select([fd], [], [], 2)[0] and os.read(fd, 65536):
             pass
-        if proc.wait(3) != 0:
+        deadline = time.monotonic() + 3
+        while True:
+            child, status, usage = os.wait4(pid, os.WNOHANG)
+            if child:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{app} failed to quit")
+            time.sleep(0.001)
+        if os.waitstatus_to_exitcode(status) != 0:
             raise RuntimeError(f"{app} failed to quit cleanly")
-        return cost, statistics.median(delays), statistics.mean(sizes), rss, startup, startup_bytes
+        # Darwin reports bytes, Linux reports KiB. Includes loading and shutdown.
+        peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
+        if not steps:
+            return startup, startup_bytes, initial_rss, peak
+        p95 = sorted(delays)[(95 * steps - 1) // 100]
+        return (cost, statistics.median(delays), statistics.mean(sizes), rss,
+                startup, startup_bytes, initial_rss, peak, p95)
     finally:
         os.close(fd)
         if proc.is_running():
@@ -172,6 +199,10 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
     if log and not blood_only:
         programs["Pulse mmap"] = ("./pulse", ["--mmap", *args])
         programs["Pulse ASCII"] = ("./pulse", ["--fast", *args])
+    # Rotate each program through every starting position.
+    rounds = 6 if blood_only else len(programs)
+    if startup_only:
+        rounds = 16
     print(f"{title} ({size[1]}x{size[0]})", flush=True)
     results = {name: [] for name in programs}
     for run in range(rounds):
@@ -179,19 +210,45 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
         i = run % len(names)
         for name in names[i:] + names[:i]:
             results[name].append(measure(*programs[name], events(), steps, size))
-    print(
-        f"Median of {rounds} runs: CPU us/action, first output us (p50), bytes/action, final RSS MiB, startup to verified screen ms, startup bytes"
-    )
+    if startup_only:
+        print(f"Median of {rounds} launches: fork to first complete PTY frame ms, "
+              "startup bytes, initial RSS MiB, peak RSS MiB")
+    else:
+        print(f"Median of {rounds} runs: CPU us/action, first output us (p50), "
+              "bytes/action, final RSS MiB, fork to first complete PTY frame ms, "
+              "startup bytes, initial RSS MiB, peak RSS MiB, first output us (p95)")
     for name, runs in results.items():
         print(name, *(round(statistics.median(v), 2) for v in zip(*runs)), flush=True)
 
     if blood_only:
-        pulse, official = results["Pulse"], results["Blood tui"]
+        pulse, official = results["Pulse"], results["Blood TUI"]
         wins = sum(a[0] < b[0] for a, b in zip(pulse, official))
         print(f"Pulse lower CPU in {wins}/{rounds} pairs", flush=True)
 
 
 if __name__ == "__main__":
+    if startup_only or sys.argv[1:] == ["--standard"]:
+        # Match upstream dimensions and item counts, measuring real PTY interactions.
+        cases = [(64, 50, 200), (2048, 50, 200), (16384, 50, 200)]
+        cases.append((100_000, 50, 200) if startup_only else (16384, 55, 220))
+        keys = b"" if startup_only else (b"j" * 40 + b"k" * 40) * 2
+        title = "Startup" if startup_only else "Two-row selection"
+        for count, height, width in cases:
+            with tempfile.NamedTemporaryFile(mode="w") as tasks:
+                tasks.writelines(task(i) + "\n" for i in range(count))
+                tasks.flush()
+                compare(f"{title}, {count:,} items", ["--tasks", tasks.name],
+                        lambda: checklist(height, keys), len(keys), size=(height, width))
+        if startup_only:
+            sys.exit(0)
+        for count in (100_000, 1_000_000):
+            with tempfile.NamedTemporaryFile(mode="w") as log:
+                log.writelines(row(i) + "\n" for i in range(count))
+                log.flush()
+                compare(f"Scroll, {count:,} rows", [log.name], lambda: logs(count, 55),
+                        400, log=True, size=(55, 220))
+        sys.exit(0)
+
     if kit_only:
         from kit import frames
 
@@ -204,19 +261,18 @@ if __name__ == "__main__":
                 compare(title, ["--kit"], lambda: frames(size, keys), len(keys), size=size)
         sys.exit(0)
 
-    if blood_only or ops_only:
-        from ops import frames
+    from ops import frames
 
-        for size in [(24, 80), (50, 200)]:
-            keys = b"njtnk??n" * 15
-            compare(
-                "Nested console",
-                ["--ops"],
-                lambda: frames(size, keys),
-                len(keys),
-                size=size,
-            )
-        compare("Help overlay", ["--ops"], lambda: frames((24, 80), b"?" * 120), 120)
+    for size in [(24, 80), (50, 200)]:
+        keys = b"njtnk??n" * 15
+        compare(
+            "Nested console",
+            ["--ops"],
+            lambda: frames(size, keys),
+            len(keys),
+            size=size,
+        )
+    compare("Help overlay", ["--ops"], lambda: frames((24, 80), b"?" * 120), 120)
 
     if ops_only:
         sys.exit(0)

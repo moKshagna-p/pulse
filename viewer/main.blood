@@ -5,26 +5,32 @@ fn run(mut h: terminal.Host, lines: pulse.TextLines) -> u8 needs { terminal.Host
     let out = std.bytes.Bytes.new()
     let buf: [u8; 256] = [0u8; 256]
     let refresh = true
-    let previous = 0u64
     loop {
         if refresh {
             let size = h.size()
             v.width = size.ws_col.to_u64()
             v.height = size.ws_row.to_u64()
             v.seek(v.top, lines.line_count())
+            v.draw_source(lines, v.top, true, mut out)
+            if out.len() > 0 && !h.write(out.view_of()) { return 1 }
         }
-        v.draw_source(lines, previous, refresh, mut out)
-        if out.len() > 0 && !h.write(out.view_of()) { return 1 }
-        previous = v.top
         let n = h.read(0, mut buf)
         if n < 0 { return 1 }
         refresh = h.last_read_was_report()
         if !refresh {
+            let previous = v.top
             let i = 0u64
             while i < n.to_u64() {
-                if buf[i] == 113 || buf[i] == 3 { return 0 }
-                v.key(buf[i].to_u32(), lines.line_count())
+                let key = buf[i]
+                if key == 113 || key == 3 { return 0 }
+                v.key(key.to_u32(), lines.line_count())
                 i += 1
+                // Keep every page visible in the output even when a read contains repeated keys.
+                if i == n.to_u64() || key == 100 || key == 117 {
+                    v.draw_source(lines, previous, false, mut out)
+                    if out.len() > 0 && !h.write(out.view_of()) { return 1 }
+                    previous = v.top
+                }
             }
         }
     }
@@ -72,10 +78,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
             return pulse.run_full(mut tick, services_draw, services_update)
         }
         if tasks {
-            let names = std.sys.Fs.read_text(args[1])?.lines()
-            let done = Vec.with_capacity<bool>(names.len())
-            while done.len() < names.len() { done.push(false) }
-            let state = Tasks { names: move names, done: move done }
+            let state = Tasks.new(std.sys.Fs.read_text(args[1])?)
             return pulse.run(mut state, tasks_draw, tasks_update)
         }
         if !fast && args[0] == "--demo" {
