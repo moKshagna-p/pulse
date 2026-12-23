@@ -77,14 +77,16 @@ fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
             else if card.w >= 25 { [7, 8, 8] }
             else if card.w >= 16 { [7, 8] }
             else { [card.w] }
-        for i in first..end {
-            let row = card.rows(1)
-            let covered = restore && row.y >= dialog.y && row.y < dialog.y + dialog.h
-            let selection_changed = moved && (i == old.table.selected || i == s.table.selected)
-            if !all && !covered && !selection_changed { continue }
-            let idx = if s.table.sort is .Some(sort) && sort.desc { 999 - i } else { i }
-            let status = if s.tab == 1 { "Archived" } else if idx % 3 == 0 { "Ready" } else { "Running" }
-            f.data_row(row, s.cols, sizes, ["job-$idx", "${idx + s.tick} ms", status], i == s.table.selected, 1, .Raised)
+        if !all && !restore {
+            for i in [old.table.selected, s.table.selected] {
+                job_row(s, mut f, pulse.Rect { y: card.y + (i - first), h: 1, ..card }, sizes, i)
+            }
+        } else {
+            for i in first..end {
+                let row = card.rows(1)
+                if !all && !moved && (row.y < dialog.y || row.y >= dialog.y + dialog.h) { continue }
+                job_row(s, mut f, row, sizes, i)
+            }
         }
     }
     if !small {
@@ -93,6 +95,12 @@ fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
         if full || moved { f.status_bar(page, "Row ${s.table.selected + 1} / 1000", "Local") }
     }
     if s.confirm { f.confirm_dialog("Reset", "Reset this view?", 1, 2) }
+}
+
+fn job_row(s: Kit, mut f: pulse.Frame, row: pulse.Rect, sizes: Vec<u64>, i: u64) {
+    let idx = if s.table.sort is .Some(sort) && sort.desc { 999 - i } else { i }
+    let status = if s.tab == 1 { "Archived" } else if idx % 3 == 0 { "Ready" } else { "Running" }
+    f.data_row(row, s.cols, sizes, ["job-$idx", "${idx + s.tick} ms", status], i == s.table.selected, 1, .Raised)
 }
 
 fn kit_update(mut s: Kit, move e: pulse.Input) -> bool {

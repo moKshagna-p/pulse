@@ -1,0 +1,18 @@
+namespace viewer
+
+// Isolate selection updates from PTY scheduling, scrolling and initial layout.
+pub fn bench_kit_selection(mut b: std.perf.Bencher) -> u64 {
+    let app = Kit {}
+    let f = pulse.Frame.new(120, 200)
+    f.begin()
+    kit_draw(mut app, mut f, true)
+    let sum = 0u64
+    while b.step() {
+        let key = if app.table.selected == 0 { 106u32 } else { 107u32 }
+        let _running = kit_update(mut app, pulse.Input { key, target: f.focus, area: f.area() })
+        f.begin_incremental()
+        kit_draw(mut app, mut f, false)
+        sum = sum.wrapping_add(app.table.selected)
+    }
+    sum
+}
