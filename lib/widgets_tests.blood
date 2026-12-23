@@ -207,6 +207,8 @@ test "clipped text and span match full sanitization at every cell boundary" {
     for method in methods {
         for head in cases {
             let value = "${head}abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+            let escaped = terminal.sanitize_visible(value)
+            let safe = if terminal.has_term_hazard(value) { escaped } else { value }
             for width in 1u64..20 {
                 let f = Frame.new(22, 2)
                 let reference = Frame.new(22, 2)
@@ -216,7 +218,6 @@ test "clipped text and span match full sanitization at every cell boundary" {
                 f.text(line, value, f.theme.text)
                 line.y = 1
                 f.span(mut line, value, f.theme.text)
-                let safe = if terminal.has_term_hazard(value) { terminal.sanitize_visible(value) } else { value.clone() }
                 for y in 0u64..2 {
                     let end = terminal.put_str_clipped(mut reference.screen.grid, 1, y, width, safe, f.theme.text)
                     assert line.x == end
