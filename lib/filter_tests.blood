@@ -1,0 +1,35 @@
+namespace pulse
+
+test "bulk filtering handles smart case, negation, anchors and a reused buffer" {
+    let text = "abc\r\nabc\nab c\nskip abc\nfoo bar\n\tfoo　\nKite\nfoo abc"
+    let out = std.bytes.Bytes.new()
+    filter_lines(text, "abc !skip", mut out)
+    assert out.to_str()? == "abc\r\nabc\nab c\nfoo abc\n"
+    filter_lines(text, "foo bar", mut out)
+    assert out.to_str()? == "foo bar\n"
+    filter_lines(text, "^foo$", mut out)
+    assert out.to_str()? == "\tfoo　\n"
+    filter_lines(text, "k", mut out)
+    assert out.to_str()? == "Kite\nskip abc\n"
+    filter_lines(text, "ABC", mut out)
+    assert out.is_empty()
+    filter_lines("z\n\na\n", "!z", mut out)
+    assert out.to_str()? == "\na\n"
+    filter_lines("abc\r\nlast", "", mut out)
+    assert out.to_str()? == "abc\r\nlast\n"
+    filter_lines("", "abc", mut out)
+    assert out.is_empty()
+}
+
+test "dense filtering sorts by score and length and keeps ties in source order" {
+    let input = std.bytes.Bytes.new()
+    let expected = std.bytes.Bytes.new()
+    for _ in 0u64..200 {
+        input.push_str("abcde\nabc1\r\nabc2\n")
+        expected.push_str("abc1\r\nabc2\n")
+    }
+    for _ in 0u64..200 { expected.push_str("abcde\n") }
+    let out = std.bytes.Bytes.new()
+    filter_lines(input.view_of(), "abc", mut out)
+    assert out.to_str()? == expected.to_str()?
+}

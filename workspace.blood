@@ -1,1 +1,1 @@
-Workspace { members: ["lib", "viewer", "bench/official", "examples/ops", "examples/launch"] }
+Workspace { members: ["lib", "viewer", "bench/official", "examples/ops", "examples/launch", "examples/filter"] }

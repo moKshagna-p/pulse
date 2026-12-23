@@ -1,0 +1,147 @@
+// Uses the record scanner and ranking conventions of anomalyco/blood apps/bfzf
+// at 2d107f13. Copyright (c) 2026 Anomaly. See LICENSE-Blood.
+namespace pulse
+
+// Invalid UTF-8 is data, never padding.
+priv fn space_width(bytes: [u8], at: u64) -> u64 {
+    try {
+        let d = std.bytes.decode_utf8_at(bytes, at)?
+        if std.text.is_whitespace(d.c) { d.len } else { 0u64 }
+    } catch { std.Malformed { .. } => 0u64 }
+}
+
+priv fn trailing_space(bytes: [u8]) -> u64 {
+    let i = bytes.len - 1
+    while i > 0 && bytes.len - i < 4 && (bytes[i] & 192) == 128 { i -= 1 }
+    let n = space_width(bytes, i)
+    if i + n == bytes.len { n } else { 0u64 }
+}
+
+priv fn refine_hits(text: [u8], term: fuzzy.Term, mut hits: Vec<fuzzy.ScanHit>) {
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let needle: [u8] = term.text
+    let fold = fuzzy.fold_of(.Smart, needle)
+    let slot = fuzzy.AnchorSlot.new(needle, fold)
+    let anchor: fuzzy.Anchor = match term.kind {
+        .Prefix => .Prefix, .Suffix => .Suffix, .Whole => .Whole, .Boundary => .Boundary, _ => .Exact,
+    }
+    let left = (anchor is .Prefix || anchor is .Whole) && space_width(needle, 0) == 0
+    let right = (anchor is .Suffix || anchor is .Whole) && trailing_space(needle) == 0
+    let kept = 0u64
+    for i in 0u64..hits.len() {
+        let hit = hits[i]
+        let start = hit.start
+        let end = start + (hit.len_cr >> 1)
+        while left && start < end {
+            let n = space_width(text, start)
+            if n == 0 { break }
+            start += n
+        }
+        while right && start < end {
+            let n = trailing_space(text[start..end])
+            if n == 0 { break }
+            end -= n
+        }
+        let line = text[start..end]
+        let score = if term.kind is .Fuzzy { matcher.score_only_folded(needle, line, fold) }
+            else { matcher.anchored_score(slot, line, anchor) }
+        if (score is .Some(_)) != term.negate {
+            hits[kept] = fuzzy.ScanHit { start: hit.start, len_cr: hit.len_cr, score: hit.score + (score ?? 0i64) }
+            kept += 1
+        }
+    }
+    hits.truncate(kept)
+}
+
+/// Rank newline-delimited records by smart-case AND terms, then length and input order.
+/// Replaces out with the matching records, preserving CRLF and terminating the last line.
+pub fn filter_lines(text: [u8], query: str, mut out: std.bytes.Bytes) {
+    out.clear()
+    let terms = fuzzy.parse_terms(query, .Fuzzy)
+    if terms.is_empty() {
+        out.push_bytes(text)
+        if text.len > 0 && text[text.len - 1] != 10 { out.push_byte(10) }
+        return
+    }
+    let hits = Vec.with_capacity<fuzzy.ScanHit>(std.num.min(text.len / 64, 65536u64))
+    let driver = terms.len()
+    for i in 0u64..terms.len() {
+        if !terms[i].negate && terms[i].kind is .Fuzzy { driver = i; break }
+    }
+    if driver < terms.len() {
+        let needle: [u8] = terms[driver].text
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let fold = fuzzy.fold_of(.Smart, needle)
+        let skip = 0u8
+        let flags = 0u8
+        let best = 24u8
+        for b in needle {
+            // Folded s and k can also match non-ASCII scalars.
+            let key = if fold is .Fold { std.text.ascii_lower(b) } else { b }
+            if key >= 128 || key == 's' || key == 'k' { continue }
+            let rank = fuzzy.byte_skip_rank(key, fold)
+            if rank < best {
+                best = rank
+                skip = key
+                flags = if fold is .Fold && std.text.is_ascii_lower(key) { 3u8 } else { 1u8 }
+            }
+        }
+        let _end = matcher.scan_ascii_records(needle, text, 0, text.len, 10, fold, .Score, skip, flags, 0, mut hits)
+    } else {
+        let start = 0u64
+        while start < text.len {
+            let end = std.bytes.find_byte(text, start, text.len, 10)
+            let cr = if end < text.len && end > start && text[end - 1] == 13 { 1u64 } else { 0u64 }
+            hits.push(fuzzy.ScanHit { start: start, len_cr: (end - start) * 2 - cr, score: 0 })
+            start = end + 1
+        }
+    }
+    for i in 0u64..terms.len() {
+        if hits.is_empty() { return }
+        if i != driver { refine_hits(text, terms[i], mut hits) }
+    }
+    if hits.len() >= 256 && emit_dense(text, hits.view_of(), mut out) { return }
+    hits.sort_unstable_by(|a: fuzzy.ScanHit, b: fuzzy.ScanHit| -> Ordering {
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if (a.len_cr >> 1) != (b.len_cr >> 1) { a.len_cr.cmp(b.len_cr) }
+        else { a.start.cmp(b.start) }
+    })
+    for h in hits {
+        let end = h.start + (h.len_cr >> 1) + (h.len_cr & 1)
+        out.push_bytes(text[h.start..end])
+        out.push_byte(10)
+    }
+}
+
+// Count bytes by score and length so tied records land in input order without an index sort.
+priv fn emit_dense(text: [u8], hits: [fuzzy.ScanHit], mut out: std.bytes.Bytes) -> bool {
+    let high = hits[0].score
+    let low = high
+    let longest = 0u64
+    for h in hits {
+        if h.score > high { high = h.score }
+        if h.score < low { low = h.score }
+        if h.len_cr >> 1 > longest { longest = h.len_cr >> 1 }
+    }
+    if low < -65536 || high > 65536 || longest > 1024 { return false }
+    let stride = longest + 1
+    let count = (high - low + 1).to_u64() * stride
+    if count > 131072 || count > hits.len * 8 { return false }
+    let offsets = Vec.filled<u64>(count, 0)
+    for h in hits {
+        let len = h.len_cr >> 1
+        offsets[(high - h.score).to_u64() * stride + len] += len + (h.len_cr & 1) + 1
+    }
+    let size = prefix_offsets(mut offsets)
+    out.resize(size, 10)
+    let dst = out.slice_mut(0, size)
+    for h in hits {
+        let len = h.len_cr >> 1
+        let key = (high - h.score).to_u64() * stride + len
+        let raw = len + (h.len_cr & 1)
+        let at = offsets[key]
+        let _copied = std.slice.copy_bytes(mut dst[at..at + raw], text[h.start..h.start + raw])
+        offsets[key] += raw + 1
+    }
+    true
+}

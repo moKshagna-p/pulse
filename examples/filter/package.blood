@@ -1,0 +1,7 @@
+Package {
+    name: "filter"
+    entry: "filter.main"
+    deps: [Dep { name: "pulse", caps: [.Env], allow_ffi: true }]
+    ffi: Ffi { symbols: [] }
+    caps: [.Env, .Stdio, .Fs]
+}

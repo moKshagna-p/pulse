@@ -7,6 +7,15 @@ fi
 if [ "${1:-}" = "--verify" ]; then
     blood --frozen check
     blood --frozen test --release
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    blood --frozen build filter.main --release --opt 2 --lto thin -o "$scratch/filter"
+    printf 'abc\nab c\n' > "$scratch/expected"
+    printf 'ab c\nskip abc\nabc' | "$scratch/filter" -j 1 -f 'abc !skip' > "$scratch/actual"
+    cmp "$scratch/expected" "$scratch/actual"
+    status=0
+    "$scratch/filter" -f absent < "$scratch/expected" > "$scratch/actual" || status=$?
+    [ "$status" -eq 1 ] && [ ! -s "$scratch/actual" ] || exit 1
     blood --frozen build viewer.main --release -o pulse
     output=$(./pulse --help)
     printf '%s\n' "$output" | grep -q 'Usage: pulse'
@@ -21,7 +30,8 @@ if [ "${1:-}" = "--verify" ]; then
     export PYTHONDONTWRITEBYTECODE=1
     uv run bench/run.py --compact
     uv run bench/run.py --outline
-    exec uv run bench/run.py --async
+    uv run bench/run.py --async
+    exit 0
 fi
 blood build viewer.main --release -o pulse
 if [ "${1:-}" = "--pages" ]; then

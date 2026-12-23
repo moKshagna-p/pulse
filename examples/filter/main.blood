@@ -1,0 +1,18 @@
+namespace filter
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let at = if args.len() == 4 && args[0] == "-j" && args[1] == "1" { 2u64 } else { 0u64 }
+    if args.len() != at + 2 || args[at] != "-f" {
+        std.sys.Stdio.write_err_bytes("Usage: filter [-j 1] -f QUERY < paths\n")?
+        return 2
+    }
+    let size = std.sys.stdin_size()
+    let data = std.bytes.Bytes.with_capacity(if size < 1_073_741_824 { size + std.io.STDOUT_BUFFER_BYTES } else { std.io.STDOUT_BUFFER_BYTES })
+    while std.sys.Stdio.read_in(mut data)? > 0 {}
+    let out = std.bytes.Bytes.new()
+    pulse.filter_lines(data.view_of(), args[at + 1], mut out)
+    if out.len() == 0 { return 1 }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
