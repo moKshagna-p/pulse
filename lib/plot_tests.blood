@@ -1,0 +1,52 @@
+namespace pulse
+
+test "styled blocks clip titles and paragraphs wrap without splitting clusters" {
+    let f = Frame.new(8, 6)
+    let body = f.block(f.area(), "Long title", .Rounded, f.theme.accent, f.theme.text)
+    assert body == Rect { x: 1, y: 1, w: 6, h: 4 }
+    assert terminal.cell_text(f.screen.grid, 7, 0) == "╮"
+    f.paragraph(body, "go 東京\r\né\nhi", .Center, f.theme.text)
+    assert terminal.cell_text(f.screen.grid, 3, 1) == "g"
+    assert terminal.cell_text(f.screen.grid, 2, 2) == "東"
+    assert terminal.cell_text(f.screen.grid, 4, 2) == "京"
+    assert terminal.cell_text(f.screen.grid, 4, 3) == "é"
+    assert terminal.cell_text(f.screen.grid, 3, 4) == "h"
+}
+
+test "multi-row sparkline scales, reverses and handles zero peaks" {
+    let f = Frame.new(3, 2)
+    f.sparkbars(f.area(), [100, 25, 0], 100, f.theme.accent, true)
+    assert terminal.cell_text(f.screen.grid, 2, 0) == "█"
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "▄"
+    assert terminal.cell_text(f.screen.grid, 1, 0) == " "
+    f.sparkbars(f.area(), [1, 2, 3], 0, f.theme.text)
+    assert terminal.cell_text(f.screen.grid, 2, 1) == " "
+}
+
+test "canvas clips crossing lines, resets layers and respects offsets" {
+    let f = Frame.new(4, 2)
+    f.screen.grid.glyphs = .Octant
+    let c = f.canvas(Rect { x: 1, y: 1, w: 2, h: 1 }, Bounds {})
+    c.line(Point { x: -1.0, y: 1.0 }, Point { x: 2.0, y: 1.0 }, .Default)
+    f.layer(mut c)
+    assert terminal.cell_text(f.screen.grid, 0, 1) == " "
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "⠉"
+    c.dot(Point { x: 1.0, y: 0.0 }, .Default)
+    f.layer(mut c)
+    assert terminal.cell_text(f.screen.grid, 2, 1) == "⢀"
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "⠉"
+}
+
+test "chart fills to a baseline and skips empty series and invalid bounds" {
+    let f = Frame.new(2, 1)
+    f.screen.grid.glyphs = .Octant
+    let lines: Vec<Series> = [Series { points: [], color: .Default }, Series {
+        points: [Point { x: 1.0, y: 1.0 }, Point { x: 0.0, y: 1.0 }]
+        color: terminal.ansi(2), fill: .Some(0.0)
+    }]
+    f.chart(f.area(), Bounds { top: 0.0 }, lines)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == " "
+    f.chart(f.area(), Bounds {}, lines)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "⣿"
+    assert terminal.cell_text(f.screen.grid, 1, 0) == "⣿"
+}

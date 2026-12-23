@@ -1,0 +1,141 @@
+namespace pulse
+
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy)
+pub struct Bounds {
+    pub left: f64 = 0.0
+    pub right: f64 = 1.0
+    pub bottom: f64 = 0.0
+    pub top: f64 = 1.0
+}
+
+@derive(Copy)
+priv struct Dots { mask: u8 = 0, color: terminal.Color = .Default }
+
+/// Each cell holds two by four dots. The last point in a cell sets its color.
+pub struct Canvas {
+    priv area: Rect
+    priv bounds: Bounds
+    priv dots: Vec<Dots>
+}
+
+pub fn Frame.canvas(f: Frame, area: Rect, bounds: Bounds) -> Canvas {
+    let r = f.visible(area)
+    let dots = Vec.with_capacity<Dots>(r.w * r.h)
+    for _ in 0u64..r.w * r.h { dots.push(Dots {}) }
+    Canvas { area: r, bounds, dots }
+}
+
+priv fn Canvas.project(c: Canvas, p: Point) -> Option<(u64, u64)> {
+    let b = c.bounds
+    if c.area.w == 0 || c.area.h == 0 || !(b.right > b.left && b.top > b.bottom) { return .None }
+    if !(p.x >= b.left && p.x <= b.right && p.y >= b.bottom && p.y <= b.top) { return .None }
+    let x = (p.x - b.left) * (2 * c.area.w - 1).to_f64() / (b.right - b.left)
+    let y = (b.top - p.y) * (4 * c.area.h - 1).to_f64() / (b.top - b.bottom)
+    if !(x >= 0.0 && x < (2 * c.area.w).to_f64() && y >= 0.0 && y < (4 * c.area.h).to_f64()) { return .None }
+    .Some((x.round().to_u64(), y.round().to_u64()))
+}
+
+priv fn Canvas.mark(mut c: Canvas, x: u64, y: u64, color: terminal.Color) {
+    let i = y / 4 * c.area.w + x / 2
+    c.dots[i].mask |= 1u8 << (y % 4 * 2 + x % 2).to_u8()
+    c.dots[i].color = color
+}
+
+pub fn Canvas.dot(mut c: Canvas, p: Point, color: terminal.Color) {
+    if c.project(p) is .Some((x, y)) { c.mark(x, y, color) }
+}
+
+// Intersect a segment's parameter interval with one axis of the viewport.
+priv fn clip_axis(a: f64, delta: f64, low: f64, high: f64, mut first: f64, mut last: f64) -> bool {
+    if delta == 0.0 { return a >= low && a <= high }
+    let start = ((if delta > 0.0 { low } else { high }) - a) / delta
+    let end = ((if delta > 0.0 { high } else { low }) - a) / delta
+    if start > first { first = start }
+    if end < last { last = end }
+    first <= last
+}
+
+priv fn interpolate(a: Point, b: Point, t: f64, bounds: Bounds) -> Point {
+    if t == 0.0 { return a }
+    if t == 1.0 { return b }
+    Point {
+        x: std.num.clamp(a.x + t * (b.x - a.x), bounds.left, bounds.right)
+        y: std.num.clamp(a.y + t * (b.y - a.y), bounds.bottom, bounds.top)
+    }
+}
+
+/// Clip before rasterizing. An optional baseline fills the area under the line.
+pub fn Canvas.line(mut c: Canvas, a: Point, b: Point, color: terminal.Color, fill: Option<f64> = .None) {
+    let r = c.bounds
+    if !(r.left < r.right && r.bottom < r.top) { return }
+    let first = 0.0
+    let last = 1.0
+    if !clip_axis(a.x, b.x - a.x, r.left, r.right, mut first, mut last) ||
+       !clip_axis(a.y, b.y - a.y, r.bottom, r.top, mut first, mut last) { return }
+    let .Some((x0, y0)) = c.project(interpolate(a, b, first, r)) else { return }
+    let .Some((x1, y1)) = c.project(interpolate(a, b, last, r)) else { return }
+    let dx = x1.to_i64() - x0.to_i64()
+    let dy = y1.to_i64() - y0.to_i64()
+    let steep = dy.abs() >= dx.abs()
+    let reverse = if steep { dy < 0 } else { dx < 0 }
+    let x = (if reverse { x1 } else { x0 }).to_i64()
+    let y = (if reverse { y1 } else { y0 }).to_i64()
+    let major = if steep { dy.abs() } else { dx.abs() }
+    let minor = if steep { dx.abs() } else { dy.abs() }
+    let step = if (dx < 0) == (dy < 0) { 1i64 } else { -1i64 }
+    let error = major / 2
+    let baseline = 0u64
+    if fill is .Some(level) {
+        let p = Point { x: r.left, y: std.num.clamp(level, r.bottom, r.top) }
+        let .Some((_, row)) = c.project(p) else { return }
+        baseline = row
+    }
+    for _ in 0i64..=major {
+        let row = y.to_u64()
+        if fill.is_none() { c.mark(x.to_u64(), row, color) }
+        else {
+            let lo = smaller(row, baseline)
+            for j in lo..=row + baseline - lo { c.mark(x.to_u64(), j, color) }
+        }
+        if steep { y += 1 } else { x += 1 }
+        error -= minor
+        if error < 0 {
+            if steep { x += step } else { y += step }
+            error += major
+        }
+    }
+}
+
+/// Flush nonempty cells and reset the dots for the next layer.
+pub fn Frame.layer(mut f: Frame, mut c: Canvas) {
+    for i in 0u64..c.dots.len() {
+        let d = c.dots[i]
+        if d.mask == 0 { continue }
+        let x = c.area.x + i % c.area.w
+        let y = c.area.y + i / c.area.w
+        terminal.put_braille(mut f.screen.grid, x, y, d.mask, terminal.style_fg(d.color))
+        c.dots[i] = Dots {}
+    }
+}
+
+pub struct Series {
+    pub points: Vec<Point>
+    pub color: terminal.Color
+    pub fill: Option<f64> = .None
+}
+
+/// Plot each series on a separate layer so later lines cover earlier fills.
+pub fn Frame.chart(mut f: Frame, area: Rect, bounds: Bounds, series: Vec<Series>) {
+    let canvas = f.canvas(area, bounds)
+    for s in series {
+        if s.points.is_empty() { continue }
+        if s.points.len() == 1 { canvas.dot(s.points[0], s.color) }
+        for i in 1u64..s.points.len() {
+            canvas.line(s.points[i - 1], s.points[i], s.color, s.fill)
+        }
+        f.layer(mut canvas)
+    }
+}

@@ -1,0 +1,54 @@
+namespace pulse
+
+pub struct Palette {
+    priv commands: Vec<CommandSpec>
+    priv query: str = ""
+    priv hits: Vec<u64> = []
+    priv selection: TableState = TableState.new()
+}
+
+pub fn Palette.new(move commands: Vec<CommandSpec>) -> Palette {
+    let p = Palette { commands: move commands }
+    filter_commands(p.commands, "", mut p.hits)
+    p
+}
+
+pub fn Palette.reset(mut p: Palette) {
+    p.query = ""
+    p.selection = TableState.new()
+    filter_commands(p.commands, "", mut p.hits)
+}
+
+/// Pass the inner dialog height, including the search row. Escape belongs to the caller.
+pub fn Palette.update(mut p: Palette, id: u64, height: u64, e: Input) -> Option<u32> {
+    if !e.targets(id) { return .None }
+    let rows = height - smaller(height, 1)
+    if e.key == terminal.KEY_ENTER {
+        if rows > 0 && !p.hits.is_empty() { return .Some(p.commands[p.hits[p.selection.selected]].id) }
+    } else if e.edit(id, mut p.query) {
+        filter_commands(p.commands, p.query, mut p.hits)
+        p.selection = TableState.new()
+    } else if !e.click || e.y > 0 {
+        let event = Input { y: e.y - smaller(e.y, 1), ..e }
+        let _changed = p.selection.update(id, event, p.hits.len(), rows, p.selection.offset)
+    }
+    .None
+}
+
+pub fn Frame.palette(mut f: Frame, id: u64, area: Rect, mut p: Palette) {
+    let body = f.visible(area)
+    let _active = f.register(id, body)
+    f.clear_area(body)
+    let search = body.rows(1)
+    f.text(search, "> ${p.query}▏", f.theme.accent)
+    p.selection.clamp(p.hits.len(), body.h)
+    if p.hits.is_empty() { f.text(body, "No matches", f.theme.muted); return }
+    let (first, end) = p.selection.visible_bounds(p.hits.len(), body.h)
+    for i in first..end {
+        let cmd = p.commands[p.hits[i]]
+        let row = body.rows(1)
+        let shortcut = row.trailing_cols(8, 12)
+        f.text(row, cmd.title, if i == p.selection.selected { f.theme.active } else { f.theme.text })
+        f.text(shortcut, cmd.shortcut, f.theme.muted)
+    }
+}

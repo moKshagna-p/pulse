@@ -1,0 +1,68 @@
+namespace pulse
+
+/// Smoothstep interpolation with clamped endpoints.
+pub fn tween(start: f64, end: f64, elapsed: u64, duration: u64) -> f64 {
+    if elapsed >= duration { return end }
+    let t = elapsed.to_f64() / duration.to_f64()
+    start + (end - start) * t * t * (3.0 - 2.0 * t)
+}
+
+pub struct Notification {
+    message: str = ""
+    kind: ToastKind = .Info
+    remaining_ms: u64 = 0
+}
+
+pub fn Notification.advance(mut n: Notification, ms: u64) {
+    n.remaining_ms -= smaller(ms, n.remaining_ms)
+}
+
+pub fn Frame.notification(mut f: Frame, area: Rect, n: Notification) {
+    if n.remaining_ms > 0 { f.toast(area, n.kind, n.message) }
+}
+
+@derive(Copy)
+pub struct Candle { open: f64, high: f64, low: f64, close: f64 }
+
+/// Draw one evenly spaced open/high/low/close candle per sample.
+pub fn Frame.candlesticks(mut f: Frame, area: Rect, samples: Vec<Candle>, bottom: f64, top: f64) {
+    if samples.is_empty() || top <= bottom { return }
+    let c = f.canvas(area, Bounds { right: samples.len().to_f64(), bottom, top })
+    for i in 0u64..samples.len() {
+        let s = samples[i]
+        let x = i.to_f64() + 0.5
+        let color = terminal.ansi(if s.close >= s.open { 2u8 } else { 1u8 })
+        c.line(Point { x, y: s.low }, Point { x, y: s.high }, color)
+        if (s.open < bottom && s.close < bottom) || (s.open > top && s.close > top) { continue }
+        let close = std.num.clamp(s.close, bottom, top)
+        c.line(Point { x: x - 0.25, y: close }, Point { x: x + 0.25, y: close }, color, .Some(s.open))
+    }
+    f.layer(mut c)
+}
+
+test "motion clamps endpoints and notices expire without underflow" {
+    assert tween(10.0, 0.0, 5, 10) == 5.0
+    assert tween(0.0, 3.0, 1, 0) == 3.0
+    let n = Notification { message: "Saved", remaining_ms: 100 }
+    let f = Frame.new(8, 2)
+    f.notification(f.area(), n)
+    assert terminal.cell_text(f.screen.grid, 1, 0) == "S"
+    n.advance(101)
+    f.begin()
+    f.notification(f.area(), n)
+    assert terminal.cell_text(f.screen.grid, 1, 0) == " "
+    f.candlesticks(f.area(), [.{ low: 0.0, high: 1.0, open: 0.0, close: 1.0 }], 0.0, 1.0)
+    assert terminal.cell_text(f.screen.grid, 4, 0) != " "
+}
+
+test "candle bodies clip to both chart bounds" {
+    let f = Frame.new(8, 2)
+    f.candlesticks(f.area(), [.{ low: 0.0, high: 2.0, open: 0.0, close: 2.0 }], 0.0, 1.0)
+    assert terminal.cell_text(f.screen.grid, 2, 0) != " "
+    f.begin()
+    f.candlesticks(f.area(), [.{ low: -1.0, high: 1.0, open: 1.0, close: -1.0 }], 0.0, 1.0)
+    assert terminal.cell_text(f.screen.grid, 2, 1) != " "
+    f.begin()
+    f.candlesticks(f.area(), [.{ low: 1.5, high: 2.0, open: 1.5, close: 2.0 }], 0.0, 1.0)
+    assert terminal.cell_text(f.screen.grid, 2, 0) == " "
+}

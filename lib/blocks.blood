@@ -1,0 +1,68 @@
+namespace pulse
+
+/// Fill the block, draw its border and title, and return its content area.
+pub fn Frame.block(mut f: Frame, area: Rect, title: str, border: terminal.Border,
+                   edge: terminal.Style, body: terminal.Style) -> Rect {
+    let r = f.surface(area, body)
+    if r.w < 2 || r.h < 2 { return Rect {} }
+    terminal.draw_box(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), border, edge)
+    f.text(r.inset(1, 0), title, edge)
+    r.inset(1, 1)
+}
+
+/// Wrap at spaces or grapheme boundaries and honor explicit line breaks.
+pub fn Frame.paragraph(mut f: Frame, area: Rect, text: str, align: TextAlign, style: terminal.Style) {
+    let r = f.visible(area)
+    let start = 0u64
+    let bytes: [u8] = text
+    while r.h > 0 && r.w > 0 && start < text.len() {
+        let pos = start
+        let width = 0u64
+        let space = start
+        while pos < text.len() && bytes[pos] != 10 && bytes[pos] != 13 {
+            let end = std.text.cluster_at(text, pos).end
+            let n = ui.tokens.cluster_width_with(text, pos, end, f.screen.grid.width_method)
+            if bytes[pos] == 32 { space = pos }
+            if width + n > r.w { break }
+            width += n
+            pos = end
+        }
+        let next = pos
+        if pos < text.len() {
+            if bytes[pos] == 10 || bytes[pos] == 13 {
+                next += 1
+                if bytes[pos] == 13 && next < text.len() && bytes[next] == 10 { next += 1 }
+            }
+            else if space > start {
+                pos = space
+                next = space + 1
+                while next < text.len() && bytes[next] == 32 { next += 1 }
+            } else if pos == start { next = std.text.cluster_at(text, pos).end }
+        }
+        let line = r.rows(1)
+        if align is .Center {
+            let used = ui.tokens.str_width_with(text[start..pos], f.screen.grid.width_method)
+            let _pad = line.cols((line.w - smaller(used, line.w) + 1) / 2)
+            f.text(line, text[start..pos], style)
+        } else { f.table_cell(line, text[start..pos], align, style) }
+        start = next
+    }
+}
+
+/// Draw a multi-row sparkline with eighth-cell precision and an explicit scale.
+pub fn Frame.sparkbars(mut f: Frame, area: Rect, samples: Vec<u64>, peak: u64,
+                       style: terminal.Style, rtl: bool = false) {
+    let r = f.visible(area)
+    let scale = r.h * 8
+    for i in 0u64..smaller(samples.len(), r.w) {
+        let value = smaller(samples[i], peak)
+        let ticks = if peak == 0 || scale == 0 { 0u64 }
+                    else if value <= std.u64.MAX / scale { value * scale / peak }
+                    else { (value.to_f64() / peak.to_f64() * scale.to_f64()).to_u64() }
+        let x = if rtl { r.x + r.w - 1 - i } else { r.x + i }
+        for j in 0u64..r.h {
+            terminal.put_eighth_v(mut f.screen.grid, x, r.y + r.h - 1 - j, smaller(ticks, 8).to_u8(), style)
+            ticks -= smaller(ticks, 8)
+        }
+    }
+}

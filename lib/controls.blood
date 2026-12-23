@@ -1,0 +1,96 @@
+namespace pulse
+
+/// Drag coordinates are absolute, click coordinates are relative to the target.
+pub fn Frame.split_pane(mut f: Frame, id: u64, area: Rect, width: u64) -> (Rect, Rect) {
+    let body = f.visible(area)
+    let left = body.cols(smaller(width, body.w - smaller(body.w, 1)))
+    let handle = body.cols(1)
+    let _active = f.register(id, handle)
+    if handle.w > 0 { terminal.vline(mut f.screen.grid, handle.x, handle.y, handle.h, .Rounded, f.theme.muted) }
+    (left, body)
+}
+
+/// Nodes are in preorder. Greater depth denotes a descendant.
+pub struct TreeNode { label: str, depth: u64 = 0, open: bool = true }
+pub struct Tree { nodes: Vec<TreeNode>, selection: TableState = TableState.new() }
+
+fn Tree.visible_nodes(t: Tree) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let i = 0u64
+    while i < t.nodes.len() {
+        ids.push(i)
+        let node = t.nodes[i]
+        i += 1
+        if !node.open {
+            while i < t.nodes.len() && t.nodes[i].depth > node.depth { i += 1 }
+        }
+    }
+    ids
+}
+
+pub fn Tree.update(mut t: Tree, id: u64, height: u64, e: Input) {
+    if !e.targets(id) { return }
+    let ids = t.visible_nodes()
+    let moved = t.selection.update(id, e, ids.len(), height, t.selection.offset)
+    if (e.key == terminal.KEY_ENTER || (e.click && moved)) && t.selection.selected < ids.len() {
+        let i = ids[t.selection.selected]
+        if i + 1 < t.nodes.len() && t.nodes[i+1].depth > t.nodes[i].depth { t.nodes[i].open = !t.nodes[i].open }
+    }
+}
+
+pub fn Frame.tree(mut f: Frame, id: u64, area: Rect, mut t: Tree) {
+    let r = f.visible(area)
+    let _active = f.register(id, r)
+    let ids = t.visible_nodes()
+    t.selection.clamp(ids.len(), r.h)
+    let (first, end) = t.selection.visible_bounds(ids.len(), r.h)
+    f.clear_area(r)
+    for j in first..end {
+        let i = ids[j]
+        let node = t.nodes[i]
+        let row = r.rows(1)
+        let _indent = row.cols(smaller(row.w, node.depth) * 2)
+        let mark = if i+1 == t.nodes.len() || t.nodes[i+1].depth <= node.depth { " " } else if node.open { "-" } else { "+" }
+        f.text(row, "$mark ${node.label}", if j == t.selection.selected { f.theme.active } else { f.theme.text })
+    }
+}
+
+pub struct Dropdown { options: Palette, label: str, open: bool = false }
+
+pub fn Dropdown.update(mut d: Dropdown, id: u64, height: u64, e: Input) -> Option<u32> {
+    if !e.targets(id) { return .None }
+    if !d.open {
+        if e.activates(id) { d.open = true; d.options.reset() }
+    } else if e.key == terminal.KEY_ESCAPE { d.open = false }
+    else {
+        let result = d.options.update(id, height, e)
+        if result is .Some(code) {
+            d.label = d.options.commands[d.options.hits[d.options.selection.selected]].title.clone()
+            d.open = false
+            return .Some(code)
+        }
+    }
+    .None
+}
+
+pub fn Frame.dropdown(mut f: Frame, id: u64, area: Rect, mut d: Dropdown) {
+    if d.open { f.palette(id, area, mut d.options) }
+    else { f.clear_area(area); f.button(id, Rect { h: smaller(1, area.h), ..area }, d.label) }
+}
+
+test "collapsed tree skips descendants and drag stays captured across panes" {
+    let t = Tree { nodes: [.{ label: "src" }, .{ label: "main", depth: 1 }, .{ label: "lib" }] }
+    t.update(2, 3, Input { target: 2, key: terminal.KEY_ENTER })
+    assert t.visible_nodes() == [0u64, 2]
+    let f = Frame.new(20, 4)
+    let (left, right) = f.split_pane(1, f.area(), 7)
+    f.tree(2, left, mut t)
+    assert right.x == 8
+    assert f.route(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 7, row: 1, mods: 0 }).click
+    let e = f.route(terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0, col: 2, row: 1, mods: 0 })
+    assert e.drag && e.target == 1 && e.x == 2
+    f.begin_incremental()
+    f.tree(2, f.area(), mut t)
+    let stale = f.route(terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0, col: 2, row: 1, mods: 0 })
+    assert !stale.drag
+}
