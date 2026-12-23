@@ -17,7 +17,7 @@ priv fn trailing_space(bytes: [u8]) -> u64 {
     if i + n == bytes.len { n } else { 0u64 }
 }
 
-priv fn refine_hits(text: [u8], term: fuzzy.Term, mut hits: Vec<fuzzy.ScanHit>) {
+priv fn refine_hits(text: [u8], term: fuzzy.Term, scan: bool, mut hits: Vec<fuzzy.ScanHit>) {
     let matcher = fuzzy.Matcher.new(.Smart)
     let needle: [u8] = term.text
     let fold = fuzzy.fold_of(.Smart, needle)
@@ -28,8 +28,20 @@ priv fn refine_hits(text: [u8], term: fuzzy.Term, mut hits: Vec<fuzzy.ScanHit>) 
     let left = (anchor is .Prefix || anchor is .Whole) && space_width(needle, 0) == 0
     let right = (anchor is .Suffix || anchor is .Whole) && trailing_space(needle) == 0
     let kept = 0u64
-    for i in 0u64..hits.len() {
-        let hit = hits[i]
+    // On the first anchored or negative term, materialize only matching records.
+    let limit = if scan { text.len } else { hits.len() }
+    let i = 0u64
+    while i < limit {
+        let hit = if scan {
+            let start = i
+            let end = std.bytes.find_byte(text, start, text.len, 10)
+            let cr = if end < text.len && end > start && text[end - 1] == 13 { 1u64 } else { 0u64 }
+            i = end + 1
+            fuzzy.ScanHit { start, len_cr: (end - start) * 2 - cr, score: 0 }
+        } else {
+            i += 1
+            hits[i - 1]
+        }
         let start = hit.start
         let end = start + (hit.len_cr >> 1)
         while left && start < end {
@@ -46,7 +58,8 @@ priv fn refine_hits(text: [u8], term: fuzzy.Term, mut hits: Vec<fuzzy.ScanHit>) 
         let score = if term.kind is .Fuzzy { matcher.score_only_folded(needle, line, fold) }
             else { matcher.anchored_score(slot, line, anchor) }
         if (score is .Some(_)) != term.negate {
-            hits[kept] = fuzzy.ScanHit { start: hit.start, len_cr: hit.len_cr, score: hit.score + (score ?? 0i64) }
+            let matched = fuzzy.ScanHit { start: hit.start, len_cr: hit.len_cr, score: hit.score + (score ?? 0i64) }
+            if scan { hits.push(matched) } else { hits[kept] = matched }
             kept += 1
         }
     }
@@ -88,17 +101,12 @@ pub fn filter_lines(text: [u8], query: str, mut out: std.bytes.Bytes) {
         }
         let _end = matcher.scan_ascii_records(needle, text, 0, text.len, 10, fold, .Score, skip, flags, 0, mut hits)
     } else {
-        let start = 0u64
-        while start < text.len {
-            let end = std.bytes.find_byte(text, start, text.len, 10)
-            let cr = if end < text.len && end > start && text[end - 1] == 13 { 1u64 } else { 0u64 }
-            hits.push(fuzzy.ScanHit { start: start, len_cr: (end - start) * 2 - cr, score: 0 })
-            start = end + 1
-        }
+        driver = 0
+        refine_hits(text, terms[driver], true, mut hits)
     }
     for i in 0u64..terms.len() {
         if hits.is_empty() { return }
-        if i != driver { refine_hits(text, terms[i], mut hits) }
+        if i != driver { refine_hits(text, terms[i], false, mut hits) }
     }
     if hits.len() >= 256 && emit_dense(text, hits.view_of(), mut out) { return }
     hits.sort_unstable_by(|a: fuzzy.ScanHit, b: fuzzy.ScanHit| -> Ordering {
@@ -117,27 +125,29 @@ pub fn filter_lines(text: [u8], query: str, mut out: std.bytes.Bytes) {
 priv fn emit_dense(text: [u8], hits: [fuzzy.ScanHit], mut out: std.bytes.Bytes) -> bool {
     let high = hits[0].score
     let low = high
-    let longest = 0u64
+    let shortest = hits[0].len_cr >> 1
+    let longest = shortest
     for h in hits {
         if h.score > high { high = h.score }
         if h.score < low { low = h.score }
+        if h.len_cr >> 1 < shortest { shortest = h.len_cr >> 1 }
         if h.len_cr >> 1 > longest { longest = h.len_cr >> 1 }
     }
-    if low < -65536 || high > 65536 || longest > 1024 { return false }
-    let stride = longest + 1
+    if low < -65536 || high > 65536 || longest - shortest > 1024 { return false }
+    let stride = longest - shortest + 1
     let count = (high - low + 1).to_u64() * stride
     if count > 131072 || count > hits.len * 8 { return false }
     let offsets = Vec.filled<u64>(count, 0)
     for h in hits {
         let len = h.len_cr >> 1
-        offsets[(high - h.score).to_u64() * stride + len] += len + (h.len_cr & 1) + 1
+        offsets[(high - h.score).to_u64() * stride + (len - shortest)] += len + (h.len_cr & 1) + 1
     }
     let size = prefix_offsets(mut offsets)
     out.resize(size, 10)
     let dst = out.slice_mut(0, size)
     for h in hits {
         let len = h.len_cr >> 1
-        let key = (high - h.score).to_u64() * stride + len
+        let key = (high - h.score).to_u64() * stride + (len - shortest)
         let raw = len + (h.len_cr & 1)
         let at = offsets[key]
         let _copied = std.slice.copy_bytes(mut dst[at..at + raw], text[h.start..h.start + raw])

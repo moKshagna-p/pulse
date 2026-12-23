@@ -33,3 +33,33 @@ test "dense filtering sorts by score and length and keeps ties in source order" 
     filter_lines(input.view_of(), "abc", mut out)
     assert out.to_str()? == expected.to_str()?
 }
+
+test "first anchored and negative terms preserve record boundaries through refinement" {
+    let text = "\n  red fox\r\nred\nblue fox\nred fox"
+    let out = std.bytes.Bytes.new()
+    filter_lines(text, "^red fox$", mut out)
+    assert out.to_str()? == "red fox\n  red fox\r\n"
+    filter_lines(text, "!blue !fox", mut out)
+    assert out.to_str()? == "\nred\n"
+    filter_lines(text, "^missing", mut out)
+    assert out.is_empty()
+}
+
+test "dense ranking uses relative lengths for long records with mixed endings" {
+    let input = std.bytes.Bytes.new()
+    let expected = std.bytes.Bytes.new()
+    let padding = std.bytes.Bytes.new()
+    for _ in 0u64..1100 { padding.push_byte(120) }
+    let tail = padding.to_str()?
+    let short = "abc$tail\r\n"
+    let long = "abc${tail}y\n"
+    for _ in 0u64..150 {
+        input.push_str(long)
+        input.push_str(short)
+        expected.push_str(short)
+    }
+    for _ in 0u64..150 { expected.push_str(long) }
+    let out = std.bytes.Bytes.new()
+    filter_lines(input.view_of(), "abc", mut out)
+    assert out.to_str()? == expected.to_str()?
+}
