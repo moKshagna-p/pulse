@@ -178,6 +178,19 @@ pub fn TableState.handle_key(mut st: TableState, ev: terminal.Event, row_count: 
     false
 }
 
+/// Accept a visible row click (even on the selection) or a navigation change.
+/// Use the last drawn offset because multiple events can arrive before repaint.
+pub fn TableState.update(mut st: TableState, id: u64, e: Input, count: u64, height: u64, painted_offset: u64) -> bool {
+    if id == 0 || e.target != id || count == 0 || height == 0 { return false }
+    if e.click {
+        if e.y >= height || painted_offset >= count || e.y >= count - painted_offset { return false }
+        st.offset = painted_offset
+        st.select(painted_offset + e.y, count, height)
+        return true
+    }
+    st.handle_key(terminal.Event.Key { code: e.key, mods: e.mods, kind: terminal.KEY_PRESS }, count, height)
+}
+
 priv fn active_sort(col: TableCol, st: TableState, i: u64) -> Option<bool> {
     if !col.sortable { return .None }
     match st.sort {

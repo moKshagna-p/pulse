@@ -147,3 +147,22 @@ test "checklist retains hit targets and clears old rows on shrink and replacemen
     }
     assert !f.route(terminal.Event.Mouse { col: 3, row: 1, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 }).click
 }
+
+test "checklist pages and clicks only toggle visible items" {
+    let labels: Vec<str> = ["a", "b", "c", "d", "e"]
+    let list = Checklist.new(move labels)
+    let f = Frame.new(12, 2)
+    list.draw(mut f, 1, f.area(), true)
+    assert list.update(1, Input { target: 1, key: terminal.KEY_PAGE_DOWN })
+    assert list.update(1, Input { target: 1, key: 120 })
+    assert list.checked(2)
+    assert list.update(1, Input { target: 1, key: terminal.KEY_END })
+    f.begin_incremental()
+    list.draw(mut f, 1, f.area(), false)
+    assert !list.update(1, Input { target: 1, click: true, y: 2 })
+    assert list.update(1, Input { target: 1, click: true, y: 1 })
+    assert list.checked(4)
+    assert list.update(1, Input { target: 1, key: terminal.KEY_HOME })
+    assert list.update(1, Input { target: 1, key: terminal.KEY_ENTER })
+    assert list.checked(0)
+}

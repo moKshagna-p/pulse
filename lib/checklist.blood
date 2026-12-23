@@ -25,15 +25,11 @@ pub fn Checklist.checked<T: Lines>(s: Checklist<T>, i: u64) -> bool {
 
 pub fn Checklist.update<T: Lines>(mut s: Checklist<T>, id: u64, e: Input) -> bool {
     let n = s.count()
-    if e.target != id || n == 0 { return false }
-    if e.click {
-        if e.y >= s.area.h || e.y >= n - s.painted.offset { return false }
-        s.cursor.select(s.painted.offset + e.y, n, s.area.h)
-    } else if e.key == 106 || e.key == terminal.KEY_DOWN {
-        return s.cursor.move_by(1, n, s.area.h)
-    } else if e.key == 107 || e.key == terminal.KEY_UP {
-        return s.cursor.move_by(-1, n, s.area.h)
-    } else if e.key != 120 && !e.activates(id) { return false }
+    if id == 0 || e.target != id || n == 0 { return false }
+    if e.click || (e.key != 120 && !e.activates(id)) {
+        let handled = s.cursor.update(id, e, n, s.area.h, s.painted.offset)
+        if !e.click || !handled { return handled }
+    }
     let i = s.cursor.selected
     s.done[i] = !s.done[i]
     if s.dirty_end == 0 || i < s.dirty_start { s.dirty_start = i }
