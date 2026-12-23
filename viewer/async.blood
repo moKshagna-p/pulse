@@ -1,0 +1,39 @@
+namespace viewer
+
+struct CountPrimes { limit: u64 }
+
+impl pulse.Job<u64> for CountPrimes {
+    fn perform(move job: CountPrimes, cancelled: () -> bool) -> u64 {
+        let count = 0u64
+        for n in 2u64..job.limit {
+            if n % 256 == 0 && cancelled() { return 0 }
+            let i = 2u64
+            while i <= n / i && n % i != 0 { i += 1 }
+            if i > n / i { count += 1 }
+        }
+        count
+    }
+}
+
+struct AsyncDemo { status: str = "Ready", taps: u64 = 0 }
+
+fn async_draw(mut s: AsyncDemo, mut f: pulse.Frame, full: bool) {
+    let body = f.area()
+    let title = body.rows(1)
+    if full { f.text(title, "Primes below 1000000 | r run | c cancel | x tap | q quit", f.theme.accent) }
+    let row = body.rows(1)
+    if !full { f.clear_area(row) }
+    f.text(row, "${s.status} | taps ${s.taps}", f.theme.text)
+}
+
+fn async_update(mut s: AsyncDemo, move e: pulse.Input) -> pulse.Action<CountPrimes> {
+    if e.key == 113 { return .Quit }
+    if e.key == 114 { s.status = "Running"; return .Start(CountPrimes { limit: 1000000 }) }
+    if e.key == 99 { s.status = "Cancelled"; return .Cancel }
+    if e.key == 120 { s.taps += 1 }
+    .Continue
+}
+
+fn async_message(mut s: AsyncDemo, move count: u64) {
+    s.status = "$count primes"
+}

@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages | --releases [baseline]]."""
+"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages | --async | --releases [baseline]]."""
 
 import os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -90,7 +90,7 @@ def dashboard():
         yield ord("n") if tick else None, page
 
 
-def measure(app, args, events, steps, size, releases=0):
+def measure(app, args, events, steps, size, releases=0, warmup=0):
     _, target = next(events)
     screen = Screen(size[1], size[0])
     stream = Stream(screen)
@@ -112,7 +112,8 @@ def measure(app, args, events, steps, size, releases=0):
             os.write(fd, b"\x1b[<0;1;1m")
             time.sleep(0.00025)
         start = time.perf_counter_ns()
-        os.write(fd, bytes([key]))
+        if key is not None:
+            os.write(fd, bytes([key]))
         while True:
             if not select.select([fd], [], [], 2)[0]:
                 raise RuntimeError(
@@ -171,6 +172,8 @@ def measure(app, args, events, steps, size, releases=0):
                 raise RuntimeError((app, "incomplete startup screen", screen.display[:2]))
         initial_rss = proc.memory_info().rss / 2**20
         delays, sizes, frames = [], [], []
+        for _ in range(warmup):
+            frame(*next(events))
         before = cpu()
         for _ in range(steps):
             delay, size, complete = frame(*next(events))
@@ -244,6 +247,33 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--async"]:
+        def async_frames(active):
+            def page(status, taps):
+                return ["Primes below 1000000 | r run | c cancel | x tap | q quit",
+                        f"{status} | taps {taps}"] + [""] * 22
+
+            yield None, page("Ready", 0)
+            if active:
+                yield ord("r"), page("Running", 0)
+            for taps in range(1, 33):
+                yield ord("x"), page("Running" if active else "Ready", taps)
+            if active:
+                yield ord("c"), page("Cancelled", taps)
+                yield ord("r"), page("Running", taps)
+                yield None, page("78498 primes", taps)
+                yield ord("r"), page("Running", taps)
+
+        samples = {False: [], True: []}
+        for i in range(6):
+            for active in (samples if i % 2 else reversed(samples)):
+                samples[active].append(measure("./pulse", ["--async"], async_frames(active),
+                                               32, (24, 80), warmup=int(active)))
+        for active, runs in samples.items():
+            print("Working" if active else "Idle", "verified frame us (p50, p95)",
+                  *(round(statistics.median(col), 2) for col in list(zip(*runs))[-2:]))
+        sys.exit(0)
+
     if sys.argv[1:2] == ["--releases"]:
         from itertools import islice
 

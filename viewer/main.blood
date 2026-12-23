@@ -53,7 +53,7 @@ fn update(mut logs: Logs, move e: pulse.Input) -> bool {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--help" {
-        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\nUsage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --demo | --ops | --kit\n")?
+        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\nUsage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --async | --demo | --ops | --kit\n")?
         return 0
     }
     let fast = args.len() == 2 && args[0] == "--fast"
@@ -61,10 +61,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     let tasks = args.len() == 2 && args[0] == "--tasks"
     let find = args.len() == 2 && args[0] == "--find"
     if args.len() != 1 && !fast && !mapped && !tasks && !find {
-        std.sys.Stdio.write_out("Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only) | pulse --tasks FILE | pulse --services | pulse --demo | pulse --kit | pulse --ops (j/k scroll, d/u page, g/G first/last, q quit)\n")?
+        std.sys.Stdio.write_out("Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only) | pulse --tasks FILE | pulse --services | pulse --async | pulse --demo | pulse --kit | pulse --ops (j/k scroll, d/u page, g/G first/last, q quit)\n")?
         return 2
     }
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        if args.len() == 1 && args[0] == "--async" {
+            provide { std.tasks.PoolTasks } {
+                return pulse.run_tasks(AsyncDemo {}, async_draw, async_update, async_message)
+            }
+        }
         if args.len() == 1 && args[0] == "--kit" {
             let app = Kit {}
             return pulse.run(mut app, kit_draw, kit_update)

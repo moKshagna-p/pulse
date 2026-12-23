@@ -4,5 +4,5 @@ Package {
     entry: "viewer.main"
     deps: [Dep { name: "ops" }, Dep { name: "pulse", caps: [.Env], allow_ffi: true }, Dep { name: "terminal", source: .Blood, allow_ffi: true, caps: [.Env] }]
     ffi: Ffi { symbols: [] }
-    caps: [.Fs, .Env, .Stdio]
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
 }
