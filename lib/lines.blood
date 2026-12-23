@@ -97,3 +97,32 @@ test "indexed rows agree with standard lines at every block alignment" {
         for i in 0u64..expected.len() { assert rows.line_at(i) == expected[i] }
     }
 }
+
+/// Extend the index and return the first row that may have changed.
+pub fn TextLines.append(mut rows: TextLines, chunk: str) -> u64 {
+    let start = rows.text.len()
+    if chunk.is_empty() { return rows.line_count() }
+    if start > 0 && rows.text.byte(start - 1) != 10 {
+        rows.offsets.truncate(rows.line_count())
+    }
+    let first = rows.offsets.len() - 1
+    std.text.push(mut rows.text, chunk)
+    let at = 0u64
+    while at < chunk.len() {
+        let end = std.bytes.find_byte(chunk, at, chunk.len(), 10)
+        at = if end == chunk.len() { end } else { end + 1 }
+        rows.offsets.push(start + at)
+    }
+    first
+}
+
+test "appending split rows preserves the same index as one read" {
+    let rows = TextLines.new("")
+    let text = ""
+    for chunk in ["a", "b\r", "\n\n", "京", "", "都\nlast", "\n"] {
+        let _first = rows.append(chunk)
+        std.text.push(mut text, chunk)
+        let expected = TextLines.new(text.clone())
+        assert rows.offsets == expected.offsets && rows.text == expected.text
+    }
+}

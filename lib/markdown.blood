@@ -1,0 +1,98 @@
+namespace pulse
+
+// The renderer emits only these SGR attributes. Never replay terminal commands from a document.
+priv fn markdown_style(mut style: terminal.Style, code: str) {
+    if code == "0" { style = terminal.default_style() }
+    else if code == "1" { style.attr = terminal.attr_with(style.attr, terminal.ATTR_BOLD) }
+    else if code == "2" { style.attr = terminal.attr_with(style.attr, terminal.ATTR_DIM) }
+    else if code == "3" { style.attr = terminal.attr_with(style.attr, terminal.ATTR_ITALIC) }
+    else if code == "4" { style.attr = terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE) }
+    else if code == "9" { style.attr = terminal.attr_with(style.attr, terminal.ATTR_STRIKE) }
+    else if code == "22" { style.attr = terminal.attr_without(terminal.attr_without(style.attr, terminal.ATTR_DIM), terminal.ATTR_BOLD) }
+    else if code == "23" { style.attr = terminal.attr_without(style.attr, terminal.ATTR_ITALIC) }
+    else if code == "24" { style.attr = terminal.attr_without(style.attr, terminal.ATTR_UNDERLINE) }
+    else if code == "29" { style.attr = terminal.attr_without(style.attr, terminal.ATTR_STRIKE) }
+    else if code == "36" { style.fg = terminal.ansi(6) }
+    else if code == "39" { style.fg = .Default }
+}
+
+@derive(Copy)
+priv struct Run { end: u64, style: terminal.Style }
+
+/// Reuse a rendered document until its source or available width changes.
+pub struct Markdown {
+    priv rows: TextLines
+    priv runs: Vec<Run>
+    priv starts: Vec<u64>
+}
+
+pub fn Markdown.new(source: str, width: u64) -> Markdown {
+    let renderer = md.Renderer.ansi(width, .Gfm)
+    let out = md.Out.new(source.len())
+    renderer.feed(source, mut out)
+    renderer.finish_into(mut out)
+    let rendered = md.Out.finish(move out)
+    let text = std.bytes.Bytes.new()
+    let starts: Vec<u64> = [0]
+    let runs: Vec<Run> = []
+    let style = terminal.default_style()
+    let i = 0u64
+    let base = 0u64
+    while i < rendered.len() {
+        let start = i
+        while i < rendered.len() && rendered.byte(i) != 27 && rendered.byte(i) != 10 { i += 1 }
+        if i > start {
+            text.push_str(rendered[start..i])
+            runs.push(Run { end: text.len() - base, style })
+        }
+        if i == rendered.len() { break }
+        if rendered.byte(i) == 10 {
+            text.push_byte(10)
+            base = text.len()
+            starts.push(runs.len())
+            i += 1
+        } else {
+            let end = std.bytes.find_byte(rendered, i, rendered.len(), 109)
+            if end == rendered.len() { break }
+            if end >= i + 2 { markdown_style(mut style, rendered[i+2..end]) }
+            i = end + 1
+        }
+    }
+    if base != text.len() { starts.push(runs.len()) }
+    Markdown { rows: TextLines.new(std.bytes.Bytes.into_str_lossy(move text)), starts: move starts, runs: move runs }
+}
+
+pub fn Markdown.lines(doc: view Markdown) -> view TextLines from { doc } { doc.rows }
+
+pub fn Frame.markdown_row(mut f: Frame, area: Rect, doc: Markdown, index: u64) {
+    if index >= doc.rows.line_count() { return }
+    let row = f.visible(area)
+    let line = doc.rows.line_at(index)
+    let start = 0u64
+    for i in doc.starts[index]..doc.starts[index+1] {
+        if row.w == 0 { break }
+        let run = doc.runs[i]
+        let end = smaller(run.end, line.len())
+        let style = run.style
+        if style.fg == .Default { style.fg = f.theme.text.fg }
+        if style.bg == .Default { style.bg = f.theme.text.bg }
+        if start == 0 && line.starts_with("  ") && terminal.attr_has(style.attr, terminal.ATTR_DIM) && end == line.len() {
+            f.code_line(row, line)
+            return
+        }
+        f.span(mut row, line[start..end], style)
+        start = end
+    }
+}
+
+test "GFM resolves references, nested formatting, tables, code and safe links" {
+    let doc = Markdown.new("# **Ready**\n\n[guide][ref] and ~~past~~\n\n| Col |\n| --- |\n| value |\n\n~~~\nfn main()\n~~~\n\n[ref]: https://example.org\n\n\u{1b}]52;c;bad\u{7}", 60)
+    assert doc.lines().line_at(0) == "Ready"
+    let text = doc.rows.text
+    assert text.contains("guide") && text.contains("https://example.org") && text.contains("past")
+    assert text.contains("value") && text.contains("fn main()")
+    assert !text.contains("~~~") && !text.contains("~~past") && !text.contains("\u{1b}")
+    let f = Frame.new(20, 1)
+    f.markdown_row(f.area(), doc, 0)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "R"
+}
