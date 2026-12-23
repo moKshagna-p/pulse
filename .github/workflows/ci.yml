@@ -52,6 +52,7 @@ jobs:
           echo "$PWD/toolchain" >> "$GITHUB_PATH"
       - name: Check types, ownership and locked dependencies
         run: |
+          blood pkg fetch
           blood check
           git diff --exit-code -- package.lock
       - name: Lint
