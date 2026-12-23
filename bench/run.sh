@@ -4,7 +4,43 @@ cd "$(dirname "$0")/.."
 if ! command -v blood >/dev/null 2>&1; then
     export PATH="$PATH:$PWD/../.codex/blood/bin"
 fi
+if [ "${1:-}" = "--fzf-native" ]; then
+    upstream=$(command -v fzf) || { echo "Install fzf to run the benchmark" >&2; exit 1; }
+    "$upstream" --version
+    mkdir -p examples/fzf/bin
+    blood build finder.main --release -o examples/fzf/bin/native
+    exec uv run bench/run.py --fzf-native examples/fzf/bin/native "$upstream"
+fi
+if [ "${1:-}" = "--fzf-full" ]; then
+    examples/fzf/build.sh
+    exec uv run bench/run.py --fzf-full examples/fzf/bin/fzf examples/fzf/bin/upstream
+fi
+if [ "${1:-}" = "--perf" ]; then
+    shift
+    if [ "${1:-}" = "--compare" ]; then
+        [ "$#" -eq 2 ] || { echo "Usage: bench/run.sh --perf --compare BASELINE.json" >&2; exit 2; }
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        blood --frozen bench -k viewer.bench_ --samples 9 --min-ms 50 --save "$scratch/current.json"
+        python3 bench/regression.py "$2" "$scratch/current.json"
+        exit 0
+    fi
+    exec blood --frozen bench -k viewer.bench_ --samples 9 --min-ms 50 "$@"
+fi
+if [ "${1:-}" = "--less" ] || [ "${1:-}" = "--fzf" ]; then
+    entry=pager
+    if [ "$1" = "--fzf" ]; then entry=finder; fi
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    blood build "$entry.main" --release -o "$scratch/$entry"
+    uv run bench/run.py "$1" "$scratch/$entry"
+    exit 0
+fi
+if [ "${1:-}" = "--bfzf" ]; then
+    exec uv run bench/bfzf.py
+fi
 if [ "${1:-}" = "--verify" ]; then
+    python3 -B -m unittest discover -s bench -p test_regression.py
     blood --frozen check
     blood --frozen test --release
     scratch=$(mktemp -d)
@@ -19,7 +55,7 @@ if [ "${1:-}" = "--verify" ]; then
     blood --frozen build viewer.main --release -o pulse
     output=$(./pulse --help)
     printf '%s\n' "$output" | grep -q 'Usage: pulse'
-    for flag in --fast --mmap --tasks --find --outline; do
+    for flag in --fast --mmap --tasks --find --outline --follow --markdown --code --diff; do
         status=0
         output=$(./pulse "$flag") || status=$?
         if [ "$status" -ne 2 ] || ! printf '%s\n' "$output" | grep -q 'Usage: pulse'; then
@@ -28,6 +64,7 @@ if [ "${1:-}" = "--verify" ]; then
         fi
     done
     export PYTHONDONTWRITEBYTECODE=1
+    uv run bench/run.py --logs
     uv run bench/run.py --compact
     uv run bench/run.py --outline
     uv run bench/run.py --async

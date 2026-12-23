@@ -1,4 +1,4 @@
-# Terminal performance comparisons
+# Pulse performance comparisons
 
 [Back to Pulse](../README.md)
 
@@ -48,6 +48,35 @@ These results cover the implementations below. Scheduling, terminal size, render
 | [Pulse](../viewer/ops.blood) and [Blood TUI](official/ops.blood) | Blood 0.0.19, [locked dependencies](../package.lock), [shared model](../examples/ops/model.blood) |
 | [Ratatui](rat/src/ops.rs) | Ratatui 0.30.2, rustc 1.94.1, [Cargo.lock](rat/Cargo.lock) |
 | [Bubble Tea](tea/ops.go) | Bubble Tea v2.4.1, Go 1.27.1, [120 FPS](tea/main.go) |
+
+## Pulse vs bfzf
+
+Run the [filter comparison](bfzf.py) from the repo root with Git, Blood 0.0.19 and uv.
+
+```sh
+blood pkg fetch
+blood check
+bench/run.sh --bfzf
+```
+
+The runner uses Blood's Git cache. Set `BLOOD_REPO` to a local Blood repository containing [2d107f13](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34) to override it. A partial clone may fetch missing files on the first run.
+
+The [Pulse filter CLI](../examples/filter/main.blood) and [bfzf](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34/apps/bfzf) both use Blood's fuzzy matcher. This measures single-worker command-line filtering, including process startup, input, ranking and output to a file. It excludes terminal rendering.
+
+The first four queries follow [Blood's tui-stack benchmark](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/bench/tui-stack/run.sh). We use the release revision above for the corpus, repeating 6,888 Git paths in tree order to reach 100,000 lines (3,238,880 bytes). The runner checks the corpus hash, builds both programs with `--release --opt 2 --lto thin`, and runs each with `-j 1`. Every invocation must agree on exit status and byte-for-byte ranked output.
+
+Measured on 2026-12-23 with Pulse `06a15aa` on Apple M3, macOS 27.2.1 arm64. Each cell shows the first and second run. Each run reports median milliseconds over 24 timed pairs after two warmup pairs, alternating which program runs first. Lower is better.
+
+| Query | Matches | bfzf ms | Pulse ms |
+| --- | ---: | ---: | ---: |
+| `instclose` | 0 | 3.895 / 3.659 | 3.769 / 3.558 |
+| `cli_verdict` | 45 | 3.667 / 3.180 | 3.541 / 3.134 |
+| `test` | 46,090 | 6.256 / 5.886 | 6.029 / 5.656 |
+| `compiler blood !test` | 15,719 | 7.951 / 7.482 | 5.941 / 5.613 |
+| Extra prefix query `^apps/` | 8,670 | 3.161 / 2.992 | 3.918 / 3.682 |
+| Extra exclusion query `!test` | 66,351 | 6.589 / 6.547 | 5.254 / 5.019 |
+
+Pulse used about 25% less time on the upstream multi-term query. The other three upstream differences were under 4%. On the extra queries, Pulse took 23–24% longer for the prefix and 20–23% less time for the exclusion.
 
 ## Focused checks
 

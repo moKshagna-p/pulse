@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
+"""Run bench/run.sh [--fzf-native | --fzf-full | --fzf | --less | --outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
 
 import errno, os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -90,7 +90,8 @@ def dashboard():
         yield ord("n") if tick else None, page
 
 
-def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q"):
+def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
+            stdin_path=None, expected_output=None, stdin_fd=None):
     _, target = next(events)
     screen = Screen(size[1], size[0])
     stream = Stream(screen)
@@ -99,6 +100,10 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q")
     if not pid:
         termios.tcsetwinsize(0, size)
         os.environ["TERM"] = "xterm-256color"
+        if stdin_fd is not None:
+            os.dup2(stdin_fd, 0)
+        elif stdin_path:
+            os.dup2(os.open(stdin_path, os.O_RDONLY), 0)
         os.execl(app, app, *args)
     proc = psutil.Process(pid)
 
@@ -184,11 +189,14 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q")
         for event in events:
             frame(*event)
         rss = proc.memory_info().rss / 2**20
+        tail = bytearray()
         os.write(fd, quit_key)
         while select.select([fd], [], [], 2)[0]:
             try:
-                if not os.read(fd, 65536):
+                data = os.read(fd, 65536)
+                if not data:
                     break
+                tail.extend(data)
             except OSError as exc:
                 # Linux reports EIO when the PTY slave closes after quit.
                 if sys.platform != "linux" or exc.errno != errno.EIO:
@@ -204,6 +212,12 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q")
             time.sleep(0.001)
         if os.waitstatus_to_exitcode(status) != 0:
             raise RuntimeError(f"{app} failed to quit cleanly")
+        if expected_output is not None:
+            import re
+            # Both pickers leave the alternate screen before printing their selection.
+            output = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", tail.rpartition(b"\x1b[?1049l")[2])
+            if output != expected_output:
+                raise ValueError((app, "unexpected selection", output[:200], expected_output[:200]))
         # Darwin reports bytes, Linux reports KiB. Includes loading and shutdown.
         peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
         if not steps:
@@ -220,13 +234,14 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q")
             proc.wait(2)
 
 
-def compare(title, args, events, steps, log=False, size=(24, 80)):
-    programs = {name: (app, args) for name, app in apps.items()}
+def compare(title, args, events, steps, log=False, size=(24, 80), programs=None):
+    if programs is None:
+        programs = {name: (app, args) for name, app in apps.items()}
     if log and not blood_only:
         programs["Pulse mmap"] = ("./pulse", ["--mmap", *args])
         programs["Pulse ASCII"] = ("./pulse", ["--fast", *args])
     # Rotate each program through every starting position.
-    rounds = 6 if blood_only else len(programs)
+    rounds = 6 if len(programs) == 2 else len(programs)
     if startup_only:
         rounds = 16
     print(f"{title} ({size[1]}x{size[0]})", flush=True)
@@ -253,7 +268,97 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
         print(f"Pulse lower CPU in {wins}/{rounds} pairs", flush=True)
 
 
+def pager_frames(keys, count, height):
+    top = 0
+    half = (height + 1) // 2
+    delta = dict(j=1, k=-1, f=height, b=-height, d=half, u=-half)
+    for key in [None, *keys]:
+        if key == ord("G"):
+            top = count - height
+        elif key == ord("g"):
+            top = 0
+        elif key is not None:
+            top += delta[chr(key)]
+        assert 0 <= top <= count - height
+        yield key, [f"{i+1:7} {row(i)}" for i in range(top, top + height)] + [":"]
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--logs"]:
+        def follow_frames(file):
+            yield None, ["two", "three", "four"]
+            file.write("five\n")
+            file.flush()
+            yield None, ["three", "four", "five"]
+            yield ord("g"), ["one", "two", "three"]
+            file.seek(0)
+            file.truncate()
+            file.write("replacement\n")
+            file.flush()
+            yield None, ["replacement", "", ""]
+
+            with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(file.name), delete=False) as replacement:
+                replacement.write("after rotation\n")
+            os.replace(replacement.name, file.name)
+            yield None, ["after rotation", "", ""]
+
+        def pipe_frames(writer):
+            os.write(writer, b"one\npar")
+            yield None, ["one", "par", ""]
+            os.write(writer, b"tial\nthree\n")
+            yield None, ["one", "partial", "three"]
+            os.write(writer, b"four\n")
+            yield None, ["partial", "three", "four"]
+            yield ord("g"), ["one", "partial", "three"]
+            yield ord("G"), ["partial", "three", "four"]
+
+        reader, writer = os.pipe()
+        try:
+            measure("./pulse", ["-"], pipe_frames(writer), 0, (3, 40), stdin_fd=reader)
+        finally:
+            os.close(reader)
+            os.close(writer)
+
+        with tempfile.NamedTemporaryFile(mode="w") as fixture:
+            fixture.write("one\ntwo\nthree\nfour\n")
+            fixture.flush()
+            frames = iter([(None, ["one", "two", "three"]),
+                           (ord("f"), ["one", "two", "Filter:   [0]"]),
+                           (ord("w"), ["two", "", "Filter: w  [1]"])])
+            measure("./pulse", ["-"], frames, 0, (3, 40), stdin_path=fixture.name, quit_key=b"\x03")
+            measure("./pulse", ["--follow", fixture.name], follow_frames(fixture), 0, (3, 40))
+        print("Verified open pipe, stdin filtering, follow, scrolling, truncation and rotation")
+        sys.exit(0)
+
+    if sys.argv[1:2] in (["--fzf"], ["--fzf-full"], ["--fzf-native"]):
+        from finder import benchmark
+        benchmark(measure, *sys.argv[2:], native=sys.argv[1] == "--fzf-native")
+        sys.exit(0)
+
+    if sys.argv[1:2] == ["--less"]:
+        import shutil
+        less = shutil.which("less")
+        if not less:
+            sys.exit("Install less to run this comparison")
+        for name in list(os.environ):
+            if name.startswith("LESS"):
+                del os.environ[name]
+        os.environ["LESSHISTFILE"] = "-"
+        count = 100_000
+        with tempfile.NamedTemporaryFile(mode="w") as fixture:
+            fixture.writelines(row(i) + "\n" for i in range(count))
+            fixture.flush()
+            programs = {"Pulse": (sys.argv[2], [fixture.name]),
+                        "less": (less, ["-N", "-S", "-Ps:", fixture.name])}
+            for title, keys in [("Lines", b"j" * 100 + b"k" * 100),
+                                ("Pages", b"f" * 50 + b"b" * 50),
+                                ("Half pages", b"d" * 50 + b"u" * 50),
+                                ("First jump to end", b"G"),
+                                ("Repeated jumps", b"Gg" * 10)]:
+                compare(title, [], lambda: pager_frames(keys, count, 23),
+                        len(keys), programs=programs)
+        sys.exit(0)
+
     if sys.argv[1:2] == ["--outline"]:
         with open("lib/app.blood") as source:
             text = source.read()

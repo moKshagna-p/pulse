@@ -54,6 +54,6 @@ bench/run.sh --verify
 
 The second command uses Blood and `uv` on a Unix-like host. It checks the frozen workspace, runs optimized tests, builds the viewer, checks CLI usage and exercises compact and asynchronous views in a pseudoterminal. Run `blood check` after source changes to sync the workspace first.
 
-See [performance comparisons and reproduction commands](bench/README.md) for CPU time, frame latency and output size across Pulse, Blood TUI, Ratatui and Bubble Tea.
+See [performance comparisons and reproduction commands](bench/README.md) for CPU time, frame latency and output size across Pulse, Blood TUI, Ratatui and Bubble Tea. Compare the [Pulse filter CLI with bfzf](bench/README.md#pulse-vs-bfzf) using `bench/run.sh --bfzf`.
 
 Some library components are adapted from Blood. See [the upstream license](lib/LICENSE-Blood) and attribution in the source files.
