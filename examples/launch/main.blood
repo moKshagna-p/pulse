@@ -1,0 +1,49 @@
+namespace launch
+
+fn checklist() -> pulse.Checklist<Vec<str>> {
+    let steps: Vec<str> = ["Run tests", "Build release", "Check keyboard navigation", "Verify rollback"]
+    pulse.Checklist.new(move steps)
+}
+
+fn draw(mut steps: pulse.Checklist<Vec<str>>, mut f: pulse.Frame, full: bool) {
+    let body = f.area()
+    if body.h >= 2 {
+        let done = 0u64
+        for i in 0u64..steps.count() {
+            if steps.checked(i) { done += 1 }
+        }
+        f.status_bar(body.rows(1), "Launch checklist", "$done / ${steps.count()}")
+        if body.h >= 3 { f.progress(body.rows(1), done * 100 / steps.count()) }
+    }
+    let rows = body.rows(steps.count())
+    steps.draw(mut f, 1, rows, full)
+    if full { f.text(body, "j/k move   x toggle   q quit", f.theme.muted) }
+}
+
+fn update(mut steps: pulse.Checklist<Vec<str>>, move e: pulse.Input) -> bool {
+    let _changed = steps.update(1, e)
+    e.key != 'q'
+}
+
+pub fn main() -> u8 {
+    let steps = checklist()
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        return pulse.run(mut steps, draw, update)
+    }
+}
+
+test "keyboard toggles the selected step and the example quits" {
+    let steps = checklist()
+    let f = pulse.Frame.new(40, 8)
+    draw(mut steps, mut f, true)
+    for key in [106u32, 120u32] {
+        assert update(mut steps, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+        f.begin_incremental()
+        draw(mut steps, mut f, false)
+    }
+    assert steps.checked(1) && !steps.checked(0)
+    let fresh = pulse.Frame.new(40, 8)
+    draw(mut steps, mut fresh, true)
+    assert f.matches(fresh)
+    assert !update(mut steps, pulse.Input { key: 'q' })
+}
