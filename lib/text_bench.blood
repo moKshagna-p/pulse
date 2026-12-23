@@ -1,0 +1,52 @@
+namespace pulse
+
+// Vary record density independently of the number of visible rows.
+fn index_rows(mut b: std.perf.Bencher, row: str, count: u64) -> u64 {
+    let data = std.bytes.Bytes.new()
+    for _ in 0u64..count { data.push_str(row) }
+    let text = std.bytes.Bytes.into_str_lossy(move data)
+    let sum = 0u64
+    while b.step() {
+        let rows = TextLines.new(text.clone())
+        sum = sum.wrapping_add(rows.line_count())
+    }
+    sum
+}
+
+pub fn bench_index_short(mut b: std.perf.Bencher) -> u64 {
+    index_rows(mut b, "item\n", 100000)
+}
+
+pub fn bench_index_mixed(mut b: std.perf.Bencher) -> u64 {
+    index_rows(mut b, "job 42\r\n東京 status=ready\n\nservice gateway completed successfully after retrying upstream request\n", 10000)
+}
+
+fn draw_lines(mut b: std.perf.Bencher, part: str, copies: u64) -> u64 {
+    let data = std.bytes.Bytes.new()
+    for _ in 0u64..32 {
+        for _ in 0u64..copies { data.push_str(part) }
+        data.push_byte(10)
+    }
+    let lines = TextLines.new(std.bytes.Bytes.into_str_lossy(move data))
+    let f = Frame.new(96, 32)
+    let area = f.area()
+    let sum = 0u64
+    while b.step() {
+        f.begin()
+        f.virtual_list(1, area, lines, 0)
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 0, 31).a)
+    }
+    sum
+}
+
+pub fn bench_draw_short(mut b: std.perf.Bencher) -> u64 {
+    draw_lines(mut b, "service ready", 1)
+}
+
+pub fn bench_draw_long(mut b: std.perf.Bencher) -> u64 {
+    draw_lines(mut b, "service gateway request=42891 status=ready ", 1024)
+}
+
+pub fn bench_draw_unicode(mut b: std.perf.Bencher) -> u64 {
+    draw_lines(mut b, "東京 🧑‍💻 é ", 1024)
+}
