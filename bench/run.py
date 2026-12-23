@@ -4,7 +4,7 @@
 # ///
 """Run bench/run.sh [--outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
 
-import os, pty, select, statistics, sys, tempfile, termios, time
+import errno, os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
 
 
@@ -185,8 +185,15 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q")
             frame(*event)
         rss = proc.memory_info().rss / 2**20
         os.write(fd, quit_key)
-        while select.select([fd], [], [], 2)[0] and os.read(fd, 65536):
-            pass
+        while select.select([fd], [], [], 2)[0]:
+            try:
+                if not os.read(fd, 65536):
+                    break
+            except OSError as exc:
+                # Linux reports EIO when the PTY slave closes after quit.
+                if sys.platform != "linux" or exc.errno != errno.EIO:
+                    raise
+                break
         deadline = time.monotonic() + 3
         while True:
             child, status, usage = os.wait4(pid, os.WNOHANG)
