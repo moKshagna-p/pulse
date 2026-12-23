@@ -49,3 +49,24 @@ def frames(size, keys):
             for j, line in enumerate(box, y):
                 page[j] = page[j][:x] + line + page[j][x + 44:]
         yield key, page
+
+
+def compact_frames(keys):
+    """26x8 job console with seven rows and a single-cell scroll thumb."""
+    top = tick = 0
+    for key in [None, *keys]:
+        if key == ord("G"):
+            top = 993
+        elif key == ord("g"):
+            top = 0
+        elif key == ord("n"):
+            tick += 1
+        else:
+            assert key is None
+        page = [f" Jobs{f'↑ {tick}':>20}"]
+        for i in range(top, top + 7):
+            state = "Ready" if i % 3 == 0 else "Running"
+            thumb = "█" if i in (0, 999) else "░"
+            job, elapsed = f"job-{i}", f"{i + tick} ms"
+            page.append(f"{job:<7} {elapsed:<8} {state:<8}{thumb}")
+        yield key, page

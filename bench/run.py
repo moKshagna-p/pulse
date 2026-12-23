@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages | --async | --releases [baseline]]."""
+"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
 
 import os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -247,6 +247,17 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--compact"]:
+        from kit import compact_frames
+
+        keys = b"Gngn" * 30
+        runs = [measure("./pulse", ["--kit"], compact_frames(keys), len(keys), (8, 26))
+                for _ in range(6)]
+        print("Compact jobs (26x8), median of 6 runs: CPU us/action, bytes/action, "
+              "verified frame us (p50, p95)",
+              *(round(statistics.median(run[i] for run in runs), 2) for i in (0, 2, -2, -1)))
+        sys.exit(0)
+
     if sys.argv[1:] == ["--async"]:
         def async_frames(active):
             def page(status, taps):
