@@ -132,11 +132,7 @@ test "checklist retains hit targets and clears old rows on shrink and replacemen
     assert terminal.cell_text(f.screen.grid, 4, 1) == "x"
     let fresh = Frame.new(14, 4)
     list.draw(mut fresh, 7, Rect { h: 1, ..area }, true)
-    for y in 0u64..4 {
-        for x in 0u64..14 {
-            assert terminal.cell(f.screen.grid, x, y) == terminal.cell(fresh.screen.grid, x, y)
-        }
-    }
+    assert f.matches(fresh)
     let empty: Vec<str> = []
     list = Checklist.new(move empty)
     f.begin_incremental()
@@ -165,4 +161,18 @@ test "checklist pages and clicks only toggle visible items" {
     assert list.update(1, Input { target: 1, key: terminal.KEY_HOME })
     assert list.update(1, Input { target: 1, key: terminal.KEY_ENTER })
     assert list.checked(0)
+}
+
+test "headless comparison catches invisible hit target and style changes" {
+    let a = Frame.new(8, 2)
+    let b = Frame.new(8, 2)
+    assert a.matches(b)
+    assert a.register(1, a.area())
+    assert b.register(1, Rect { w: 8, h: 1 })
+    assert !a.matches(b)
+    a.begin()
+    b.begin()
+    a.text(a.area(), "a", a.theme.text)
+    b.text(b.area(), "a", b.theme.accent)
+    assert !a.matches(b)
 }

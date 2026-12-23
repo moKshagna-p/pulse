@@ -13,7 +13,7 @@ pub struct Input {
     pub area: Rect = Rect {}
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Target { id: u64, area: Rect }
 
 pub struct Frame {
@@ -30,6 +30,21 @@ pub fn Frame.new(w: u16, h: u16) -> Frame {
 
 pub fn Frame.area(f: Frame) -> Rect {
     Rect { w: f.screen.cols.to_u64(), h: f.screen.rows.to_u64() }
+}
+
+/// Headless comparison of styled cells, focus and ordered hit targets before presentation.
+pub fn Frame.matches(f: Frame, other: Frame) -> bool {
+    let area = f.area()
+    if area != other.area() || f.focus != other.focus || f.targets.len() != other.targets.len() { return false }
+    for i in 0u64..f.targets.len() {
+        if f.targets[i] != other.targets[i] { return false }
+    }
+    for y in 0u64..area.h {
+        for x in 0u64..area.w {
+            if terminal.cell(f.screen.grid, x, y) != terminal.cell(other.screen.grid, x, y) { return false }
+        }
+    }
+    true
 }
 
 pub fn Frame.begin(mut f: Frame) {

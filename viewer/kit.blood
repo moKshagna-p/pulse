@@ -125,22 +125,22 @@ test "incremental job console matches full redraw including styles and modal foc
         let w = widths[i]
         let h = heights[i]
         let app = Kit {}
+        let baseline = Kit {}
         let patch = pulse.Frame.new(w, h)
         let reference = pulse.Frame.new(w, h)
-        let keys: [u8] = "jjntsrrGkkrrgsjtr rrs"
+        kit_draw(mut app, mut patch, true)
+        kit_draw(mut baseline, mut reference, true)
+        let keys: [u8] = "jjntsrrGkkrrgsjtr\t rrs"
         let rev = 0u64
         for key in keys {
-            assert kit_update(mut app, pulse.Input { key: key.to_u32(), area: patch.area(), target: if app.confirm { 2u64 } else { 3u64 } })
-            if rev == 0 { patch.begin() } else { patch.begin_incremental() }
-            kit_draw(mut app, mut patch, rev == 0)
+            let ev = terminal.Event.Key { code: key.to_u32(), mods: 0, kind: terminal.KEY_PRESS }
+            assert kit_update(mut app, patch.route(ev))
+            assert kit_update(mut baseline, reference.route(ev))
+            patch.begin_incremental()
+            kit_draw(mut app, mut patch, false)
             reference.begin()
-            kit_draw(mut app, mut reference, true)
-            assert patch.focus == reference.focus
-            for y in 0u64..h.to_u64() {
-                for x in 0u64..w.to_u64() {
-                    assert terminal.cell(patch.screen.grid, x, y) == terminal.cell(reference.screen.grid, x, y)
-                }
-            }
+            kit_draw(mut baseline, mut reference, true)
+            assert patch.matches(reference)
             rev += 1
             let _a = patch.screen.present(rev)
             let _b = reference.screen.present(rev)

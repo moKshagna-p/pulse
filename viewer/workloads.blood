@@ -31,24 +31,25 @@ fn services_update(mut tick: u64, move e: pulse.Input) -> bool {
 }
 
 test "batched toggles and scrolling into shorter task names match a fresh frame" {
-    let tasks = pulse.Checklist.new(pulse.TextLines.new("long task name\n中\nx\ny"))
+    let labels = "long task name\n中\nx\ny"
+    let tasks = pulse.Checklist.new(pulse.TextLines.new(labels.clone()))
+    let baseline = pulse.Checklist.new(pulse.TextLines.new(labels))
     let patch = pulse.Frame.new(24, 4)
     let fresh = pulse.Frame.new(24, 4)
     tasks_draw(mut tasks, mut patch, true)
+    tasks_draw(mut baseline, mut fresh, true)
     let batches: Vec<str> = ["jxjxk", "jj", "kk", "x"]
     for batch in batches {
         let keys: [u8] = batch
         for key in keys {
-            assert tasks_update(mut tasks, pulse.Input { target: 1, key: key.to_u32(), area: patch.area() })
+            let ev = terminal.Event.Key { code: key.to_u32(), mods: 0, kind: terminal.KEY_PRESS }
+            assert tasks_update(mut tasks, patch.route(ev))
+            assert tasks_update(mut baseline, fresh.route(ev))
         }
         patch.begin_incremental()
         tasks_draw(mut tasks, mut patch, false)
         fresh.begin()
-        tasks_draw(mut tasks, mut fresh, true)
-        for y in 0u64..4 {
-            for x in 0u64..24 {
-                assert terminal.cell(patch.screen.grid, x, y) == terminal.cell(fresh.screen.grid, x, y)
-            }
-        }
+        tasks_draw(mut baseline, mut fresh, true)
+        assert patch.matches(fresh)
     }
 }
