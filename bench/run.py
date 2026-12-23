@@ -125,12 +125,22 @@ def measure(app, args, events, steps, size):
             data = os.read(fd, 65536)
             if not data:
                 raise RuntimeError((app, screen.display[:2]))
+            received = time.perf_counter_ns() - start
             if not total:
-                first = time.perf_counter_ns() - start
+                first = received
+            # Drain queued chunks before emulator work delays the next read.
+            chunks = [data]
+            while select.select([fd], [], [], 0.0002)[0]:
+                data = os.read(fd, 65536)
+                if not data:
+                    raise EOFError(f"{app} exited during frame")
+                received = time.perf_counter_ns() - start
+                chunks.append(data)
+            data = b"".join(chunks)
             total += len(data)
             stream.feed(data)
             if [s.rstrip() for s in screen.display] == target:
-                return first / 1000, total
+                return first / 1000, total, received / 1000
 
     try:
         # Timestamp PTY reads before replay. Exclude the quiet interval and pyte.
@@ -157,12 +167,13 @@ def measure(app, args, events, steps, size):
             if startup is None and time.monotonic() >= deadline:
                 raise RuntimeError((app, "incomplete startup screen", screen.display[:2]))
         initial_rss = proc.memory_info().rss / 2**20
-        delays, sizes = [], []
+        delays, sizes, frames = [], [], []
         before = cpu()
         for _ in range(steps):
-            delay, size = frame(*next(events))
+            delay, size, complete = frame(*next(events))
             delays.append(delay)
             sizes.append(size)
+            frames.append(complete)
         cost = (cpu() - before) * 1e6 / steps if steps else 0
         for event in events:
             frame(*event)
@@ -184,9 +195,11 @@ def measure(app, args, events, steps, size):
         peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
         if not steps:
             return startup, startup_bytes, initial_rss, peak
-        p95 = sorted(delays)[(95 * steps - 1) // 100]
+        assert all(first <= complete for first, complete in zip(delays, frames))
+        p95 = (95 * steps - 1) // 100
         return (cost, statistics.median(delays), statistics.mean(sizes), rss,
-                startup, startup_bytes, initial_rss, peak, p95)
+                startup, startup_bytes, initial_rss, peak, sorted(delays)[p95],
+                statistics.median(frames), sorted(frames)[p95])
     finally:
         os.close(fd)
         if proc.is_running():
@@ -216,7 +229,8 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
     else:
         print(f"Median of {rounds} runs: CPU us/action, first output us (p50), "
               "bytes/action, final RSS MiB, fork to first complete PTY frame ms, "
-              "startup bytes, initial RSS MiB, peak RSS MiB, first output us (p95)")
+              "startup bytes, initial RSS MiB, peak RSS MiB, first output us (p95), "
+              "complete PTY frame us (p50, p95)")
     for name, runs in results.items():
         print(name, *(round(statistics.median(v), 2) for v in zip(*runs)), flush=True)
 
