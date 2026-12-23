@@ -46,3 +46,17 @@ test "empty picker cannot accept" {
     let p = Picker.new(TextLines.new(""))
     assert p.update(1, Rect {}, Input { target: 1, key: terminal.KEY_ENTER }) == .None
 }
+
+test "single byte search agrees with substring search across UTF-8 and line boundaries" {
+    let lines = TextLines.new("\nF\r\n東京F\nfff\nF東京\nlast")
+    let p = Picker.new(move lines)
+    let r = Rect { w: 20, h: 4 }
+    let _first = p.update(1, r, Input { target: 1, key: 'F' })
+    assert p.count() == 3 && p.selected() == .Some(1u64)
+    let _narrow = p.update(1, r, Input { target: 1, key: 26481 })
+    assert p.count() == 1 && p.selected() == .Some(4u64)
+    let _restore = p.update(1, r, Input { target: 1, key: terminal.KEY_BACKSPACE })
+    assert p.count() == 3
+    let _next = p.update(1, r, Input { target: 1, key: terminal.KEY_DOWN })
+    assert p.selected() == .Some(2u64)
+}

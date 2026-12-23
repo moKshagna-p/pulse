@@ -44,10 +44,15 @@ fn Picker.filter<T: Lines>(mut p: Picker<T>, narrow: bool) {
     if p.query.is_empty() { p.matches.clear(); return }
     if !narrow { p.matches.clear() }
     let n = if narrow { p.matches.len() } else { p.source.line_count() }
+    let single = p.query.len() == 1
+    let first = p.query.byte(0)
     let kept = 0u64
     for i in 0u64..n {
         let row = if narrow { p.matches[i] } else { i }
-        if p.source.line_at(row).contains(p.query) {
+        let line = p.source.line_at(row)
+        let found = if single { std.text.find_byte_in(line, 0, line.len(), first) < line.len() }
+            else { line.contains(p.query) }
+        if found {
             if narrow { p.matches[kept] = row } else { p.matches.push(row) }
             kept += 1
         }
