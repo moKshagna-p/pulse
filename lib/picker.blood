@@ -58,7 +58,7 @@ fn Picker.filter<T: Lines>(mut p: Picker<T>, narrow: bool) {
 /// Pass the same rectangle used for drawing. Enter accepts the current result.
 pub fn Picker.update<T: Lines>(mut p: Picker<T>, id: u64, area: Rect, e: Input) -> Option<u64> {
     if e.resize { p.select(p.cursor, area.h); return .None }
-    if e.target != id { return .None }
+    if !e.targets(id) { return .None }
     let page = if area.h > 1 { area.h - 1 } else { 1u64 }
     if e.key == terminal.KEY_ENTER { return p.selected() }
     if e.click {

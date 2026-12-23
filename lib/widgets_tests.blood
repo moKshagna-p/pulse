@@ -176,3 +176,27 @@ test "headless comparison catches invisible hit target and style changes" {
     b.text(b.area(), "a", b.theme.accent)
     assert !a.matches(b)
 }
+
+test "offscreen targets cannot take focus and partial targets stop at the screen edge" {
+    let f = Frame.new(8, 3)
+    assert !f.register(1, Rect { x: 8, w: 2, h: 1 })
+    assert f.register(2, Rect { x: 6, y: 2, w: 8, h: 4 })
+    let hit = f.route(terminal.Event.Mouse { col: 7, row: 2, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 })
+    assert hit.click && hit.target == 2 && hit.x == 1
+    assert !f.route(terminal.Event.Mouse { col: 8, row: 2, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 }).click
+    assert f.route(terminal.Event.Key { code: terminal.KEY_TAB, kind: terminal.KEY_PRESS, mods: 0 }).target == 2
+}
+
+test "zero means unfocused across controls and text entry" {
+    let enter = Input { key: terminal.KEY_ENTER }
+    let key = Input { key: 97 }
+    let area = Rect { w: 10, h: 2 }
+    assert !enter.activates(0)
+    let text = ""
+    assert !key.edit(0, mut text)
+    let editor = TextInputState.single_line()
+    assert editor.update(0, area, key) == .None
+    let names: Vec<str> = ["alpha"]
+    let picker = Picker.new(move names)
+    assert picker.update(0, area, enter) == .None
+}

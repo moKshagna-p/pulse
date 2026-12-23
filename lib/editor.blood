@@ -699,10 +699,10 @@ pub fn TextInputState.sync_scroll_with(mut s: TextInputState, view_w: u16, view_
 }
 
 pub fn TextInputState.update(mut s: TextInputState, id: u64, area: Rect, e: Input) -> InputAction {
-    let action = if e.target == id && e.key != 0 {
+    let action = if e.targets(id) && e.key != 0 {
         s.handle_key(KeyEvent { code: e.key, mods: e.mods })
     } else { InputAction.None }
-    if e.resize || e.target == id {
+    if e.resize || e.targets(id) {
         s.sync_scroll(smaller(area.w, 65535).to_u16(), smaller(area.h, 65535).to_u16())
     }
     action

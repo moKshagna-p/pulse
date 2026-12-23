@@ -53,9 +53,11 @@ pub fn Frame.begin(mut f: Frame) {
     f.targets.clear()
 }
 
+/// Register the visible portion of a control. Zero is reserved for no focus.
 pub fn Frame.register(mut f: Frame, id: u64, area: Rect) -> bool {
-    if id == 0 || area.w == 0 || area.h == 0 { return false }
-    f.targets.push(Target { id, area })
+    let bounds = f.visible(area)
+    if id == 0 || bounds.w == 0 || bounds.h == 0 { return false }
+    f.targets.push(Target { id, area: bounds })
     if f.focus == 0 { f.focus = id }
     f.focus == id
 }
@@ -121,6 +123,8 @@ pub fn Frame.begin_incremental(mut f: Frame) {
     terminal.hide_cursor(mut f.screen.grid)
     f.targets.clear()
 }
+
+fn Input.targets(e: Input, id: u64) -> bool { id != 0 && e.target == id }
 
 fn Input.actionable(e: Input) -> bool {
     e.key != 0 || e.click || e.resize

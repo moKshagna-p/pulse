@@ -25,7 +25,7 @@ pub fn Checklist.checked<T: Lines>(s: Checklist<T>, i: u64) -> bool {
 
 pub fn Checklist.update<T: Lines>(mut s: Checklist<T>, id: u64, e: Input) -> bool {
     let n = s.count()
-    if id == 0 || e.target != id || n == 0 { return false }
+    if !e.targets(id) || n == 0 { return false }
     if e.click || (e.key != 120 && !e.activates(id)) {
         let handled = s.cursor.update(id, e, n, s.area.h, s.painted.offset)
         if !e.click || !handled { return handled }
