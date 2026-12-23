@@ -1,0 +1,250 @@
+namespace finder
+
+struct Options {
+    history: str = ""
+    history_size: u64 = 1000
+    file: str = ""
+    query: str = ""
+    filter: bool = false
+    v1: bool = false
+    exact: bool = false
+    extended: bool = true
+    disabled: bool = false
+    scroll_off: u64 = 0
+    show_sort: bool = false
+    sorted: bool = true
+    literal: bool = false
+    mode: fuzzy.CaseMode = .Smart
+    scheme: Scheme = .Default
+    ties: Vec<str> = ["length"]
+    reverse_list: bool = false
+    reverse: bool = false
+    multi: bool = false
+    limit: u64 = std.u64.MAX
+    expect: Vec<str> = []
+    gutter: str = " "
+    cycle: bool = false
+    tac: bool = false
+    select_one: bool = false
+    exit_zero: bool = false
+    read0: bool = false
+    print0: bool = false
+    print_query: bool = false
+    ansi: bool = false
+    delimiter: str = ""
+    nth: str = ""
+    with_nth: str = ""
+    accept_nth: str = ""
+    headers: u64 = 0
+    separator: str = "─"
+    header_first: bool = false
+    info: str = "default"
+    header: str = ""
+    input: bool = true
+    ghost: str = ""
+    prompt: str = "> "
+    pointer: str = "▌"
+    marker: str = "┃"
+    preview: str = ""
+    border: bool = true
+    preview_size: u64 = 50
+    preview_percent: bool = true
+    preview_headers: u64 = 0
+    preview_start: str = ""
+    preview_side: str = "right"
+    preview_border: terminal.Border = .Rounded
+    hidden: bool = false
+    sync: bool = false
+    binds: Vec<str> = []
+}
+
+fn parse(args: Vec<str>) -> Option<Options> {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--reverse" || arg == "--layout=reverse" { o.reverse = true; o.reverse_list = false }
+        else if arg == "--layout=default" { o.reverse = false; o.reverse_list = false }
+        else if arg == "--layout=reverse-list" { o.reverse = true; o.reverse_list = true }
+        else if arg == "-m" || arg == "--multi" {
+            o.multi = true
+            if i < args.len() {
+                let limit = try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                if limit > 0 { o.limit = limit; i += 1 }
+            }
+        }
+        else if arg == "+m" || arg == "--no-multi" { o.multi = false }
+        else if arg == "-e" || arg == "--exact" { o.exact = true }
+        else if arg == "+e" || arg == "--no-exact" { o.exact = false }
+        else if arg == "-x" || arg == "--extended" { o.extended = true }
+        else if arg == "+x" || arg == "--no-extended" { o.extended = false }
+        else if arg == "+s" || arg == "--no-sort" { o.sorted = false }
+        else if arg == "-s" || arg == "--sort" { o.sorted = true }
+        else if arg == "--no-input" { o.input = false }
+        else if arg == "--input" { o.input = true }
+        else if arg == "--disabled" { o.disabled = true }
+        else if arg == "--enabled" { o.disabled = false }
+        else if arg == "--literal" { o.literal = true }
+        else if arg == "-i" || arg == "--ignore-case" { o.mode = .Insensitive }
+        else if arg == "+i" || arg == "--case-sensitive" || arg == "--no-ignore-case" { o.mode = .Sensitive }
+        else if arg == "--smart-case" { o.mode = .Smart }
+        else if arg == "--tac" { o.tac = true }
+        else if arg == "--sync" { o.sync = true }
+        else if arg == "--cycle" { o.cycle = true }
+        else if arg == "--ansi" { o.ansi = true }
+        else if arg == "--no-ansi" { o.ansi = false }
+        else if arg == "--read0" { o.read0 = true }
+        else if arg == "--print0" { o.print0 = true }
+        else if arg == "--print-query" { o.print_query = true }
+        else if arg == "-1" || arg == "--select-1" { o.select_one = true }
+        else if arg == "-0" || arg == "--exit-0" { o.exit_zero = true }
+        else if arg == "--no-unicode" { o.pointer = ">"; o.marker = ">" }
+        else if arg == "--no-separator" { o.separator = "" }
+        else if arg == "--header-first" { o.header_first = true }
+        else if arg == "--inline-info" { o.info = "inline" }
+        else if arg == "--no-scrollbar" {}
+        else if !arg.starts_with("-") && !arg.starts_with("+") && o.file.is_empty() {
+            o.file = arg.clone()
+            o.reverse = true
+            o.multi = true
+            o.pointer = ">"
+            o.marker = "+"
+        } else {
+            let end = if arg.starts_with("--") { std.text.find_byte_in(arg, 0, arg.len(), 61) } else { std.num.min(2u64, arg.len()) }
+            if !arg.is_char_boundary(end) { return .None }
+            let flag = arg[0..end]
+            let value = if end < arg.len() {
+                let start = if arg.starts_with("--") { end + 1 } else { end }
+                arg[start..arg.len()].clone()
+            } else {
+                if i == args.len() { return .None }
+                i += 1
+                args[i - 1].clone()
+            }
+            if flag == "--scroll-off" {
+                o.scroll_off = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            }
+            else if flag == "--algo" {
+                if value != "v1" && value != "v2" { return .None }
+                o.v1 = value == "v1"
+            }
+            else if flag == "--history" { o.history = value.clone() }
+            else if flag == "--history-size" {
+                o.history_size = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+                if o.history_size == 0 { return .None }
+            }
+            else if flag == "--layout" {
+                if value != "default" && value != "reverse" && value != "reverse-list" { return .None }
+                o.reverse = value != "default"
+                o.reverse_list = value == "reverse-list"
+            }
+            else if flag == "--multi" {
+                o.multi = true
+                o.limit = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+                if o.limit == 0 { return .None }
+            }
+            else if flag == "-q" || flag == "--query" { o.query = value.clone() }
+            else if flag == "-f" || flag == "--filter" { o.query = value.clone(); o.filter = true }
+            else if flag == "--preview" { o.preview = value.clone() }
+            else if flag == "--preview-window" {
+                for part in value.replace(",", ":").split(":") {
+                    if part == "hidden" { o.hidden = true }
+                    else if part == "nohidden" { o.hidden = false }
+                    else if part == "noborder" || part == "border-none" { o.border = false }
+                    else if part == "top" { o.preview_side = "up" }
+                    else if part == "bottom" { o.preview_side = "down" }
+                    else if part.starts_with("~") {
+                        o.preview_headers = try { std.num.parse_u64(part[1..part.len()])? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+                    }
+                    else if part.starts_with("+") {
+                        if preview_offset(part, Finder { lines: [] }, 0) is .None { return .None }
+                        o.preview_start = part.clone()
+                    }
+                    else if part == "right" || part == "left" || part == "up" || part == "down" { o.preview_side = part.clone() }
+                    else if part == "border-bold" { o.preview_border = .Thick; o.border = true }
+                    else if part == "border-double" { o.preview_border = .Double; o.border = true }
+                    else if part == "border-sharp" { o.preview_border = .Single; o.border = true }
+                    else if part == "border-rounded" { o.preview_border = .Rounded; o.border = true }
+                    else {
+                        o.preview_percent = part.ends_with("%")
+                        let size = if o.preview_percent { part[0..part.len() - 1] } else { part }
+                        o.preview_size = try { std.num.parse_u64(size)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+                        if o.preview_percent && o.preview_size > 100 { return .None }
+                    }
+                }
+            }
+            else if flag == "--expect" { o.expect = value.split(",") }
+            else if flag == "--gutter" { o.gutter = value.clone() }
+            else if flag == "--toggle-sort" { o.binds.push("$value:toggle-sort") }
+            else if flag == "--ghost" { o.ghost = value.clone() }
+            else if flag == "--prompt" { o.prompt = value.clone() }
+            else if flag == "--pointer" { o.pointer = value.clone() }
+            else if flag == "--marker" { o.marker = value.clone() }
+            else if flag == "--separator" { o.separator = value.clone() }
+            else if flag == "--info" {
+                if value != "default" && value != "hidden" && value != "inline" && !value.starts_with("inline:") { return .None }
+                o.info = value.clone()
+            }
+            else if flag == "--header" { o.header = value.clone() }
+            else if flag == "--header-lines" {
+                o.headers = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            }
+            else if flag == "-d" || flag == "--delimiter" { o.delimiter = value.clone() }
+            else if flag == "-n" || flag == "--nth" { o.nth = value.clone() }
+            else if flag == "--with-nth" { o.with_nth = value.clone() }
+            else if flag == "--accept-nth" { o.accept_nth = value.clone() }
+            else if flag == "--tiebreak" {
+                o.ties = value.split(",")
+                if o.ties.len() > 3 { return .None }
+                for tie in o.ties {
+                    if tie != "begin" && tie != "end" && tie != "length" && tie != "index" && tie != "chunk" && tie != "pathname" { return .None }
+                }
+            }
+            else if flag == "--scheme" {
+                if value == "history" { o.scheme = .History; o.ties = ["index"] }
+                else if value == "path" { o.scheme = .Path; o.ties = ["pathname", "length"] }
+                else if value != "default" { return .None }
+            }
+            else if flag == "--bind" { for bind in split_actions(value, 44) { o.binds.push(bind.clone()) } }
+            else { return .None }
+        }
+    }
+    for binding in o.binds {
+        if binding.contains("toggle-sort") { o.show_sort = true }
+        let colon = std.text.find_byte_in(binding, 0, binding.len(), 58)
+        if colon == 0 || colon == binding.len() { return .None }
+        for action in split_actions(binding[colon + 1..binding.len()], 43) {
+            if !supported(action) { return .None }
+        }
+    }
+    .Some(move o)
+}
+
+// Split FZF_DEFAULT_OPTS without evaluating shell code or expanding variables.
+fn defaults(raw: str) -> Option<Vec<str>> {
+    let args: Vec<str> = []
+    let word = ""
+    let quote = 0u32
+    let escape = false
+    let active = false
+    let comment = false
+    for c in raw.chars() {
+        if comment { if c == 10 { comment = false }; continue }
+        if !escape && quote == 0 && !active && c == 35 { comment = true; continue }
+        if escape { std.text.push_scalar(mut word, c); escape = false }
+        else if c == 92 && quote != 39 { escape = true }
+        else if quote != 0 {
+            if c == quote { quote = 0 } else { std.text.push_scalar(mut word, c) }
+        } else if c == 39 || c == 34 { quote = if c == 39 { 39u32 } else { 34u32 } }
+        else if std.text.is_whitespace(c) {
+            if active { args.push(std.mem.take(mut word)) }
+            active = false
+            continue
+        } else { std.text.push_scalar(mut word, c) }
+        active = true
+    }
+    if escape || quote != 0 { return .None }
+    if active { args.push(move word) }
+    .Some(move args)
+}

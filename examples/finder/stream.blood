@@ -1,0 +1,58 @@
+namespace finder
+
+struct Feed {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    scanned: u64 = 0
+    done: bool = false
+}
+
+fn Feed.append(mut feed: Feed, mut s: Finder) {
+    let sep = if s.opts.read0 { 0u8 } else { 10u8 }
+    let consumed = 0u64
+    while feed.scanned < feed.bytes.len() {
+        let end = std.bytes.find_byte(feed.bytes.view_of(), feed.scanned, feed.bytes.len(), sep)
+        feed.scanned = end
+        if end == feed.bytes.len() && !feed.done { break }
+        let stop = if !s.opts.read0 && end > consumed && feed.bytes.view_of()[end - 1] == 13 { end - 1 } else { end }
+        let line = std.text.from_utf8_lossy(feed.bytes.view_range(consumed, stop))
+        if s.opts.ansi { line = strip(line) }
+        if !s.opts.with_nth.is_empty() { s.labels.push(fields(line, s.opts.with_nth, s.opts.delimiter)) }
+        s.lines.push(move line)
+        consumed = if end == feed.bytes.len() { end } else { end + 1 }
+        feed.scanned = consumed
+    }
+    if consumed == 0 { return }
+    feed.bytes.consume(consumed)
+    feed.scanned -= consumed
+    s.invalidate()
+    s.search()
+}
+
+fn Feed.read(mut feed: Feed, mut s: Finder) -> bool needs { std.sys.Stdio, std.os.Libc } {
+    let initial = feed.bytes.len()
+    while feed.bytes.len() - initial < 262144 {
+        let ready = std.os.term_poll(0, std.os.POLLIN, 0)
+        if ready < 0 && ready != -std.os.EINTR { return false }
+        if ready <= 0 { break }
+        let n = try { std.sys.Stdio.read_in(mut feed.bytes)? } catch { std.sys.IoError { .. } => return false }
+        if n == 0 { feed.done = true; feed.scanned = 0; break }
+    }
+    feed.append(mut s)
+    true
+}
+
+test "streaming retains partial records and invalidates prior query results" {
+    let s = Finder { lines: [] }
+    let feed = Feed {}
+    s.query.set_text("a")
+    feed.bytes.push_str("alpha\nbe")
+    feed.append(mut s)
+    assert s.count() == 1
+    s.query.set_text("al")
+    s.search()
+    feed.bytes.push_str("ta\r\n")
+    feed.append(mut s)
+    s.query.set_text("a")
+    s.search()
+    assert s.count() == 2 && s.lines[1] == "beta"
+}

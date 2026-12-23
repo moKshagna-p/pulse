@@ -1,0 +1,214 @@
+namespace finder
+
+// Port of fzf v0.71.0 src/algo/algo.go and src/result.go. See ../fzf/LICENSE-fzf.
+@derive(Copy)
+struct Hit {
+    index: u64 = 0
+    score: i64 = 0
+    start: u64 = 0
+    end: u64 = 0
+    tie: [u64; 3] = [0u64; 3]
+}
+
+@derive(Copy)
+struct Column { start: u64 = 0, score: i64 = 0, run: u64 = 0, bonus: i64 = 0 }
+
+fn class(b: u8, path: bool) -> u8 {
+    if std.text.is_ascii_space(b) { 0 }
+    else if b == '/' || (!path && (b == ',' || b == ':' || b == ';' || b == '|')) { 2 }
+    else if std.text.is_ascii_lower(b) || b >= 128 { 3 }
+    else if std.text.is_ascii_upper(b) { 4 }
+    else if b >= '0' && b <= '9' { 5 }
+    else { 1 }
+}
+
+fn bonus(prev: u8, cur: u8, scheme: Scheme) -> i64 {
+    let white = if scheme == .Default { 10i64 } else { 8i64 }
+    if cur > 1 {
+        if prev == 0 { return white }
+        if prev == 2 { return if scheme == .History { 8 } else { 9 } }
+        if prev == 1 { return 8 }
+    }
+    if (prev == 3 && cur == 4) || (prev != 5 && cur == 5) { 7 }
+    else if cur == 0 { white }
+    else if cur <= 2 { 8 }
+    else { 0 }
+}
+
+// Only the previous diagonal and current left neighbor are needed for scoring.
+fn score(needle: str, line: str, fold: bool, scheme: Scheme, backward: bool, mut cols: Vec<Column>) -> Hit {
+    let n = line.len()
+    let m = needle.len()
+    if m == 1 {
+        let best = Hit { score: -1 }
+        let target = needle.byte(0)
+        let path = scheme == .Path
+        for i in 0u64..n {
+            let b = line.byte(i)
+            if b != target && (!fold || std.text.ascii_lower(b) != target) { continue }
+            let prev = if i > 0 { class(line.byte(i - 1), path) } else if path { 2u8 } else { 0u8 }
+            let extra = bonus(prev, class(b, path), scheme)
+            let points = 16 + extra * 2
+            if points > best.score || (backward && points == best.score) {
+                best = Hit { start: i, end: i + 1, score: points }
+                if !backward && extra >= 8 { break }
+            }
+        }
+        return best
+    }
+    while cols.len() < n { cols.push(Column {}) }
+    let best = Hit { score: -1 }
+    let first = 0u64
+    for p in 0u64..m {
+        let left = 0i64
+        let diag = Column {}
+        let gap = false
+        let found = false
+        let prev = if scheme == .Path { 2u8 } else { 0u8 }
+        let target = needle.byte(p)
+        for i in first..n {
+            let b = line.byte(i)
+            let old = cols[i]
+            let cur = Column { bonus: old.bonus }
+            if p == 0 {
+                let cl = class(b, scheme == .Path)
+                cur.bonus = bonus(prev, cl, scheme)
+                prev = cl
+            }
+            let skip = left - if gap { 1i64 } else { 3i64 }
+            if (if fold { std.text.ascii_lower(b) } else { b }) == target && (p == 0 || i > first || found) {
+                if !found {
+                    found = true
+                    first = i
+                    if p == 0 { best.start = i }
+                }
+                if p == 0 {
+                    cur.score = 16 + 2 * cur.bonus
+                    cur.run = 1
+                    cur.start = i
+                } else {
+                    cur.start = diag.start
+                    cur.score = diag.score + 16
+                    cur.run = diag.run + 1
+                    let extra = cur.bonus
+                    if cur.run > 1 {
+                        let begin = cols[i + 1 - cur.run].bonus
+                        if extra >= 8 && extra > begin { cur.run = 1 }
+                        else { extra = std.num.max(4i64, std.num.max(begin, extra)) }
+                    }
+                    if cur.score + extra < skip { cur.run = 0; extra = cur.bonus }
+                    cur.score += extra
+                }
+                if p + 1 == m && (cur.score > best.score || (backward && cur.score == best.score)) {
+                    best.score = cur.score
+                    best.end = i + 1
+                    best.start = cur.start
+                }
+            }
+            gap = cur.score < skip || (p == 0 && cur.run == 0)
+            if gap && skip > cur.score { cur.score = skip; cur.start = cols[i - 1].start }
+            left = cur.score
+            diag = old
+            cols[i] = cur
+        }
+        if !found { return Hit { score: -1 } }
+    }
+    best
+}
+
+@derive(Copy, Eq)
+enum Scheme { Default, Path, History }
+
+fn tie_value(name: str, line: str, h: Hit) -> u64 {
+    if name == "index" { return h.index }
+    let left = 0u64
+    let right = line.len()
+    while left < right && std.text.is_ascii_space(line.byte(left)) { left += 1 }
+    while right > left && std.text.is_ascii_space(line.byte(right - 1)) { right -= 1 }
+    if name == "length" {
+        if std.bytes.is_ascii(line) { return right - left }
+        let length = 0u64
+        for _c in line[left..right].chars() { length += 1 }
+        return length
+    }
+    if h.end == 0 { return 0 }
+    if name == "begin" { return h.end - std.num.min(h.start, left) }
+    if name == "end" { return 65535 - std.num.min(65535u64, 65535 * (h.end - std.num.min(h.start, left)) / (right - left + 1)) }
+    if name == "chunk" {
+        let a = h.start
+        let b = h.end
+        while a > 0 && !std.text.is_ascii_space(line.byte(a - 1)) { a -= 1 }
+        while b < line.len() && !std.text.is_ascii_space(line.byte(b)) { b += 1 }
+        return b - a
+    }
+    if name == "pathname" {
+        let i = line.len()
+        while i > 0 && line.byte(i - 1) != '/' { i -= 1 }
+        if i > h.start { return 65535 }
+        return h.start - i + 1
+    }
+    0
+}
+
+fn compare(a: Hit, b: Hit) -> Ordering {
+    if a.score != b.score { return b.score.cmp(a.score) }
+    for i in 0u64..3 {
+        if a.tie[i] != b.tie[i] { return a.tie[i].cmp(b.tie[i]) }
+    }
+    a.index.cmp(b.index)
+}
+
+// fzf's V1 scans to the first complete match, then tightens it from the other end.
+fn greedy(needle: str, line: str, fold: bool, scheme: Scheme, backward: bool) -> Hit {
+    if needle.is_empty() { return Hit {} }
+    let end = 0u64
+    let at = 0u64
+    let n = line.len()
+    let m = needle.len()
+    for i in 0u64..n {
+        let b = line.byte(if backward { n - i - 1 } else { i })
+        if (if fold { std.text.ascii_lower(b) } else { b }) != needle.byte(if backward { m - at - 1 } else { at }) { continue }
+        at += 1
+        if at == m { end = i + 1; break }
+    }
+    if end == 0 { return Hit { score: -1 } }
+    let start = end
+    while at > 0 {
+        start -= 1
+        let b = line.byte(if backward { n - start - 1 } else { start })
+        if (if fold { std.text.ascii_lower(b) } else { b }) == needle.byte(if backward { m - at } else { at - 1 }) { at -= 1 }
+    }
+    if backward { let a = n - end; end = n - start; start = a }
+    let path = scheme == .Path
+    let prev = if start > 0 { class(line.byte(start - 1), path) } else if path { 2u8 } else { 0u8 }
+    let points = 0i64
+    let first = 0i64
+    let gap = false
+    for i in start..end {
+        let b = line.byte(i)
+        let cur = class(b, path)
+        if at < m && (if fold { std.text.ascii_lower(b) } else { b }) == needle.byte(at) {
+            let extra = bonus(prev, cur, scheme)
+            if i == start || gap { first = extra }
+            else {
+                if extra >= 8 && extra > first { first = extra }
+                extra = std.num.max(4i64, std.num.max(extra, first))
+            }
+            points += 16 + if at == 0 { 2 * extra } else { extra }
+            gap = false
+            at += 1
+        } else {
+            points -= if gap { 1i64 } else { 3i64 }
+            gap = true
+        }
+        prev = cur
+    }
+    Hit { start: start, end: end, score: std.num.max(0i64, points) }
+}
+
+test "greedy matching tightens the first span in either direction" {
+    let a = greedy("ab", "axAb ab", true, .Default, false)
+    let b = greedy("ab", "axAb ab", true, .Default, true)
+    assert a.start == 2 && a.end == 4
+    assert b.start == 5 && b.end == 7 && b.score == 62
+}

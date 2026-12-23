@@ -1,0 +1,78 @@
+namespace finder
+
+fn strip(line: str) -> str {
+    let pending: ansi.Pending = .None
+    let out = std.bytes.Bytes.new()
+    ansi.strip_into(line, mut pending, .All, mut out)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+fn field_index(token: str, n: u64, fallback: u64) -> u64 {
+    if token.is_empty() { return fallback }
+    let v = try { std.num.parse_i64(token)? } catch { std.Malformed { .. } => return n, std.Overflow { .. } => return n }
+    if v < 0 && v >= -n.to_i64() { return (n.to_i64() + v).to_u64() }
+    if v <= 0 || v > n.to_i64() { return n }
+    v.to_u64() - 1
+}
+
+fn select_fields(parts: Vec<str>, spec: str, delim: str, preserve: bool = false) -> str {
+    let out = ""
+    let n = parts.len()
+    if n == 0 { return out }
+    for token in spec.split(",") {
+        let range = token.split("..")
+        if range.is_empty() { continue }
+        let a = field_index(range[0], n, 0)
+        let b = if range.len() == 2 { field_index(range[1], n, n - 1) } else { a }
+        if a >= n || b < a { continue }
+        for i in a..std.num.min(n, b + 1) {
+            out.push(parts[i])
+        }
+    }
+    if preserve { return out }
+    if delim.is_empty() {
+        let end = out.len()
+        while end > 0 && std.text.is_ascii_space(out.byte(end - 1)) { end -= 1 }
+        return out[0..end].clone()
+    }
+    if out.ends_with(delim) { return out[0..out.len() - delim.len()].clone() }
+    out
+}
+
+fn fields(line: str, spec: str, delimiter: str, preserve: bool = false) -> str {
+    let delim = delimiter
+    let parts: Vec<str> = []
+    if delimiter.is_empty() {
+        let i = 0u64
+        while i < line.len() {
+            if std.text.is_ascii_space(line.byte(i)) { i += 1; continue }
+            let start = i
+            while i < line.len() && !std.text.is_ascii_space(line.byte(i)) { i += 1 }
+            while i < line.len() && std.text.is_ascii_space(line.byte(i)) { i += 1 }
+            parts.push(line[start..i].clone())
+        }
+    } else {
+        parts = line.split(delim)
+        for i in 1u64..parts.len() { parts[i - 1].push(delim) }
+    }
+    if !spec.contains("{") { return select_fields(parts, spec, delim, preserve) }
+    let out = ""
+    let at = 0u64
+    while at < spec.len() {
+        let l = std.text.find_byte_in(spec, at, spec.len(), 123)
+        out.push(spec[at..l])
+        if l == spec.len() { break }
+        let r = std.text.find_byte_in(spec, l + 1, spec.len(), 125)
+        if r == spec.len() { break }
+        out.push(select_fields(parts, spec[l + 1..r], delim))
+        at = r + 1
+    }
+    out
+}
+
+test "field projections retain the original separators between tokens" {
+    assert fields("1", "1,1,1", "") == "111"
+    assert fields("a   b c", "1,3", "") == "a   c"
+    assert fields("a:b:c", "1,3", ":") == "a:c"
+    assert fields("a:b:c", "{2}/{1}", ":") == "b/a"
+}

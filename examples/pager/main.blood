@@ -1,0 +1,71 @@
+namespace pager
+
+struct Pager {
+    lines: pulse.TextLines
+    view: pulse.Viewport = pulse.Viewport {}
+}
+
+fn draw(s: Pager, mut f: pulse.Frame) {
+    let area = f.area()
+    if area.h == 0 { return }
+    let body = area.rows(area.h - 1)
+    let view = s.view
+    view.height = body.h
+    view.seek(view.top, s.lines.line_count())
+    let i = view.top
+    while body.h > 0 {
+        let row = body.rows(1)
+        if i < s.lines.line_count() {
+            let number = "${i + 1}"
+            if number.len() < 7 { let _pad = row.cols(7 - number.len()) }
+            f.text(row.cols(number.len() + 1), number, f.theme.accent)
+            f.text(row, s.lines.line_at(i), f.theme.text)
+        } else {
+            f.text(row, "~", f.theme.muted)
+        }
+        i += 1
+    }
+    f.text(area, ":", f.theme.text)
+}
+
+fn update(mut s: Pager, move e: pulse.Input) -> bool {
+    if e.key == 'q' { return false }
+    if e.area.h < 2 { return true }
+    let n = s.lines.line_count()
+    s.view.height = e.area.h - 1
+    s.view.seek(s.view.top, n)
+    let key = if e.key == 'f' || e.key == ' ' { terminal.KEY_PAGE_DOWN }
+        else if e.key == 'b' { terminal.KEY_PAGE_UP } else { e.key }
+    if key == 'd' || key == 'u' {
+        let half = e.area.h / 2
+        if key == 'd' { s.view.seek(s.view.top + half, n) }
+        else { s.view.seek(if s.view.top > half { s.view.top - half } else { 0u64 }, n) }
+    } else {
+        s.view.key(key, n)
+    }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.write_out("Usage: pager FILE\nj/k line, d/u half page, f/b page, g/G first/last, q quit\n")?
+        return 2
+    }
+    let state = Pager { lines: pulse.TextLines.new(std.sys.Fs.read_text(args[0])?) }
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        return pulse.run_full(mut state, draw, update)
+    }
+}
+
+test "paging reserves the prompt row and clamps at both ends" {
+    let s = Pager { lines: pulse.TextLines.new("a\nb\nc\nd\ne\nf") }
+    let area = pulse.Rect { w: 20, h: 4 }
+    assert update(mut s, pulse.Input { area: area, key: 'd' })
+    assert s.view.top == 2
+    assert update(mut s, pulse.Input { area: area, key: ' ' })
+    assert s.view.top == 3
+    assert update(mut s, pulse.Input { area: area, key: 'b' })
+    assert s.view.top == 0
+    assert !update(mut s, pulse.Input { area: area, key: 'q' })
+}

@@ -1,0 +1,60 @@
+namespace finder
+
+fn placeholder(spec: str, s: Finder, mut args: Vec<str>) -> bool {
+    if spec == "q" { args.push(s.query.text()); return true }
+    let query = spec.starts_with("q:")
+    let multi = spec.starts_with("+")
+    let all = spec.starts_with("*")
+    let start = if query { 2u64 } else if multi || all { 1u64 } else { 0u64 }
+    let preserve = start < spec.len() && spec.byte(start) == 's'
+    if preserve { start += 1 }
+    let field = spec[start..spec.len()]
+    if field != "n" {
+        for c in field.chars() { if (c < 48 || c > 57) && c != 44 && c != 45 && c != 46 { return false } }
+    }
+    if query { args.push(fields(s.query.text(), field, "", preserve)); return true }
+    let selected = multi && !s.marked.is_empty()
+    let count = if selected { s.marked.len() } else if all { s.count() } else { std.num.min(s.count(), 1u64) }
+    if count == 0 { args.push(""); return true }
+    for i in 0u64..count {
+        let index = if selected { s.marked[i] } else if all { s.original(i) } else { s.original(s.cursor.selected) }
+        if field == "n" { args.push("$index") }
+        else if field.is_empty() { args.push(s.lines[index].clone()) }
+        else { args.push(fields(s.lines[index], field, s.opts.delimiter, preserve)) }
+    }
+    true
+}
+
+// Only positional references enter the shell source, even for multiple selected items.
+fn expand_command(script: str, s: Finder, mut args: Vec<str>) -> str {
+    let body = ""
+    let at = 0u64
+    while at < script.len() {
+        let left = std.text.find_byte_in(script, at, script.len(), 123)
+        body.push(script[at..left])
+        if left == script.len() { break }
+        let right = std.text.find_byte_in(script, left + 1, script.len(), 125)
+        if right == script.len() { body.push(script[left..right]); break }
+        let before = args.len()
+        if (left > 0 && (script.byte(left - 1) == 36 || script.byte(left - 1) == 92))
+            || !placeholder(script[left + 1..right], s, mut args) {
+            body.push("{")
+            at = left + 1
+            continue
+        }
+        for i in before..args.len() {
+            if i > before { body.push(" ") }
+            body.push("\"$$"); body.push("{${i + 1}}\"")
+        }
+        at = right + 1
+    }
+    body
+}
+
+test "preview fields and shell metacharacters stay in positional arguments" {
+    let s = Finder { lines: ["a brave", "b $$(false)"], marked: [1u64, 0u64] }
+    let args: Vec<str> = []
+    let body = expand_command("echo {+2} {n} {q}", s, mut args)
+    assert args == ["$$(false)", "brave", "0", ""]
+    assert !body.contains("false") && !body.contains("brave")
+}

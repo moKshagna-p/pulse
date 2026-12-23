@@ -1,0 +1,6 @@
+Package {
+    name: "fzfrender"
+    deps: [Dep { name: "pulse", caps: [.Env], allow_ffi: true }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
+    ffi: Ffi { symbols: ["pulse_fzf"] }
+    caps: [.Env]
+}

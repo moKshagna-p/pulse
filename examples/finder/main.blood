@@ -1,0 +1,259 @@
+namespace finder
+
+struct Finder {
+    lines: Vec<str>
+    headers: Vec<str> = []
+    failure: str = ""
+    query_only: bool = false
+    labels: Vec<str> = []
+    opts: Options = Options {}
+    one_preview: str = ""
+    preview: Vec<str> = []
+    reload: Option<str> = .None
+    preview_at: u64 = 0
+    preview_height: u64 = 0
+    preview_dirty: bool = true
+    query: pulse.TextInputState = pulse.TextInputState.single_line()
+    cursor: pulse.TableState = pulse.TableState.new()
+    hits: Vec<Hit> = []
+    searched: str = ""
+    recent: QueryHistory = QueryHistory {}
+    history: Map<str, Vec<Hit>> = Map.new<str, Vec<Hit>>()
+    cached_rows: u64 = 0
+    expected: str = ""
+    marked: Vec<u64> = []
+    accepted: bool = false
+}
+
+fn Finder.label(s: Finder, index: u64) -> view str {
+    if !s.labels.is_empty() { return s.labels[index] }
+    s.lines[index]
+}
+
+fn Finder.count(s: Finder) -> u64 {
+    if s.searched.is_empty() { s.lines.len() } else { s.hits.len() }
+}
+
+fn Finder.original(s: Finder, i: u64) -> u64 {
+    if s.searched.is_empty() { i } else { s.hits[i].index }
+}
+
+fn Finder.mark(s: Finder, row: u64) -> Option<u64> {
+    for i in 0u64..s.marked.len() {
+        if s.marked[i] == row { return .Some(i) }
+    }
+    .None
+}
+
+fn Finder.toggle(mut s: Finder) {
+    s.preview_dirty = true
+    let row = s.original(s.cursor.selected)
+    if s.mark(row) is .Some(at) {
+        for i in (at + 1)..s.marked.len() { s.marked[i - 1] = s.marked[i] }
+        s.marked.truncate(s.marked.len() - 1)
+    } else if s.marked.len() < s.opts.limit { s.marked.push(row) }
+}
+
+fn next_row(mut area: pulse.Rect, reverse: bool) -> pulse.Rect {
+    if reverse || area.h == 0 { return area.rows(1) }
+    area.h -= 1
+    pulse.Rect { y: area.y + area.h, h: 1, ..area }
+}
+
+fn layout(s: Finder, area: pulse.Rect) -> (pulse.Rect, pulse.Rect) {
+    let rest = area
+    let side = s.opts.preview_side
+    let vertical = side == "up" || side == "down"
+    let total = if vertical { area.h } else { area.w }
+    let size = if s.opts.preview_percent { total * s.opts.preview_size / 100 } else { std.num.min(total, s.opts.preview_size) }
+    if size > 0 && s.opts.border { size = std.num.min(total, std.num.max(size, if vertical { 3u64 } else { 5u64 })) }
+    if s.opts.hidden || (s.opts.preview.is_empty() && s.one_preview.is_empty()) { size = 0 }
+    if side == "up" { let pane = rest.rows(size); return (rest, pane) }
+    if side == "left" { let pane = rest.cols(size); return (rest, pane) }
+    let body = if vertical { rest.rows(total - size) } else { rest.cols(total - size) }
+    (body, rest)
+}
+
+fn preview_body(s: Finder, pane: pulse.Rect) -> pulse.Rect {
+    if !s.opts.border { return pane }
+    if pane.w >= 2 && pane.h >= 2 { return pane.inset(1, 1).inset(1, 0) }
+    pane.inset(1, 0)
+}
+
+fn draw(s: Finder, mut f: pulse.Frame) {
+    let (body, preview) = layout(s, f.area())
+    if preview.w > 0 && preview.h > 0 {
+        if s.opts.border && preview.w >= 2 && preview.h >= 2 {
+            terminal.draw_box(mut f.screen.grid, terminal.rect(preview.x, preview.y, preview.w, preview.h), s.opts.preview_border, f.theme.muted)
+        }
+        preview = preview_body(s, preview)
+        let total = s.preview.len()
+        let fixed = std.num.min(s.opts.preview_headers, std.num.min(total, preview.h))
+        let start = if total <= preview.h { fixed } else { std.num.max(fixed, s.preview_at) }
+        for i in 0u64..preview.h {
+            let at = if i < fixed { i } else { start + (i - fixed) }
+            if at >= total { break }
+            let row = preview.rows(1)
+            if i == 0 && total > preview.h {
+                let counter = "${start + 1}/$total"
+                f.text(row.trailing_cols(counter.len(), 1), counter, f.theme.muted)
+            }
+            f.text(row, s.preview[at], f.theme.text)
+        }
+    }
+    let top = s.opts.reverse && !s.opts.reverse_list
+    let fixed = s.opts.header.lines()
+    if !top { fixed.reverse() }
+    if s.opts.header_first {
+        for header in fixed { f.text(next_row(mut body, top), "  $header", f.theme.accent) }
+    }
+    let prompt = if s.opts.input { next_row(mut body, top) } else { pulse.Rect {} }
+    f.span(mut prompt, s.opts.prompt, f.theme.accent)
+    f.text_input(1, prompt, s.query, s.opts.ghost)
+    let count = s.count()
+    let marks = if s.opts.multi && s.opts.limit < std.u64.MAX { " (${s.marked.len()}/${s.opts.limit})" } else if s.opts.multi { " (${s.marked.len()})" } else { "" }
+    if s.opts.show_sort { marks.push(if s.opts.sorted { " +S" } else { " -S" }) }
+    let info = if s.failure.is_empty() { "$count/${s.lines.len()}$marks" } else { "[${s.failure}]" }
+    if s.opts.input && s.opts.info == "default" {
+        let bar = next_row(mut body, top)
+        f.span(mut bar, "  $info ", f.theme.muted)
+        if !s.opts.separator.is_empty() { f.text(bar, std.text.repeat(s.opts.separator, bar.w), f.theme.muted) }
+    } else if s.opts.input && s.opts.info.starts_with("inline") {
+        let sep = if s.opts.info == "inline" { " < " } else { s.opts.info[7..s.opts.info.len()] }
+        if s.query.is_empty() && !s.opts.ghost.is_empty() {
+            f.span(mut prompt, s.opts.ghost, f.theme.muted)
+            f.text(prompt, "$sep$info", f.theme.muted)
+        } else {
+            let _used = prompt.cols(s.query.text().len())
+            f.text(prompt, " $sep$info", f.theme.muted)
+        }
+    }
+    if !s.opts.header_first {
+        for header in fixed { f.text(next_row(mut body, top), "  $header", f.theme.accent) }
+    }
+    for header in s.headers {
+        if body.h == 0 { break }
+        f.text(next_row(mut body, s.opts.reverse), "  $header", f.theme.accent)
+    }
+    let query = s.searched
+    let matcher = fuzzy.Matcher.new(s.opts.mode)
+    let positions: Vec<u64> = []
+    let i = s.cursor.offset
+    while body.h > 0 && i < count {
+        let row = next_row(mut body, s.opts.reverse)
+        let index = s.original(i)
+        let active = i == s.cursor.selected
+        f.text(row.cols(1), if active { s.opts.pointer } else { s.opts.gutter }, f.theme.accent)
+        f.text(row.cols(1), if s.mark(index) is .Some(_) { s.opts.marker } else { s.opts.gutter }, f.theme.accent)
+        let line = s.label(index)
+        let style = if active { f.theme.active } else { f.theme.text }
+        let start = 0u64
+        positions.clear()
+        if !query.is_empty() && !terminal.has_term_hazard(line) {
+            let _ = matcher.match_indices_folded_into(query, line, fuzzy.fold_of(s.opts.mode, query), mut positions)
+            // Match offsets are bytes. Keep every displayed grapheme intact.
+            let at = 0u64
+            for pos in positions {
+                if pos < start { continue }
+                while at < pos {
+                    let next = std.text.cluster_at(line, at).end
+                    if next > pos { break }
+                    at = next
+                }
+                let end = std.text.cluster_at(line, at).end
+                f.span(mut row, line[start..at], style)
+                f.span(mut row, line[at..end], f.theme.accent)
+                start = end
+                at = end
+            }
+        }
+        f.text(row, line[start..line.len()], style)
+        i += 1
+    }
+}
+
+fn update(mut s: Finder, move e: pulse.Input) -> bool {
+    if e.key != 0 && (!s.opts.binds.is_empty() || !s.opts.expect.is_empty()) {
+        if s.bind(key_name(e), if e.area.h > 2 { e.area.h - 2 } else { 1u64 }) is .Some(keep) { return keep }
+    }
+    if e.key == terminal.KEY_BACKSPACE && s.query.is_empty() {
+        if s.bind("backward-eof", e.area.h) is .Some(keep) { return keep }
+    }
+    if e.key == terminal.KEY_ESCAPE { return false }
+    if e.key == terminal.KEY_ENTER { s.accepted = true; return false }
+    let (body, _right) = layout(s, e.area)
+    let prompt = body.rows(if s.opts.input { 1u64 } else { 0u64 })
+    let _prefix = prompt.cols(s.opts.prompt.len())
+    let _info = body.rows(s.opts.header.lines().len() + s.headers.len())
+    if s.opts.input && s.opts.info == "default" { let _bar = body.rows(1) }
+    let n = s.count()
+    let ctrl = (e.mods & terminal.MOD_CTRL) != 0
+    if s.opts.input && ctrl && !s.opts.history.is_empty() && (e.key == 'p' || e.key == 'n') {
+        s.recall(e.key == 'p')
+        return true
+    }
+    if ctrl && (e.key == 'b' || e.key == 'f' || e.key == 'd') {
+        e.key = if e.key == 'b' { terminal.KEY_LEFT } else if e.key == 'f' { terminal.KEY_RIGHT } else { terminal.KEY_DELETE }
+        e.mods = 0
+    }
+    let down = e.key == terminal.KEY_DOWN || (ctrl && e.key == 'j')
+    let up = e.key == terminal.KEY_UP || (ctrl && e.key == 'k')
+    let step = 0i64
+    if e.key == terminal.KEY_TAB && s.opts.multi && n > 0 {
+        if s.marked.len() >= s.opts.limit && s.mark(s.original(s.cursor.selected)) is .None { return true }
+        s.toggle()
+        step = if ((e.mods & terminal.MOD_SHIFT) != 0) == s.opts.reverse { -1i64 } else { 1i64 }
+    } else if (if s.opts.reverse { down } else { up }) || (ctrl && e.key == 'n') {
+        step = 1
+    } else if (if s.opts.reverse { up } else { down }) || (ctrl && e.key == 'p') {
+        step = -1
+    } else if e.key == terminal.KEY_PAGE_UP || e.key == terminal.KEY_PAGE_DOWN {
+        let page = std.num.max(2u64, body.h).to_i64() - 1
+        step = if (e.key == terminal.KEY_PAGE_DOWN) == s.opts.reverse { page } else { -page }
+    } else if s.opts.input && s.query.update(1, prompt, e) is .Changed {
+        s.search()
+        if !s.opts.binds.is_empty() {
+            if s.bind("change", body.h) is .Some(false) { return false }
+        }
+    }
+    if step != 0 {
+        if s.opts.cycle && n > 0 && step == 1 && s.cursor.selected == n - 1 { s.cursor.selected = 0 }
+        else if s.opts.cycle && n > 0 && step == -1 && s.cursor.selected == 0 { s.cursor.selected = n - 1 }
+        else { let _ = s.cursor.move_by(step, n, body.h) }
+    }
+    s.cursor.clamp(s.count(), body.h)
+    if s.opts.scroll_off > 0 && body.h > 1 && s.count() > body.h {
+        let margin = std.num.min(s.opts.scroll_off, (body.h - 1) / 2)
+        let far = std.num.min(s.opts.scroll_off, body.h / 2)
+        let pos = s.cursor.selected
+        if pos < s.cursor.offset + margin { s.cursor.offset = pos - std.num.min(pos, margin) }
+        else if pos + far >= s.cursor.offset + body.h {
+            s.cursor.offset = std.num.min(s.count() - body.h, pos + far + 1 - body.h)
+        }
+    }
+    true
+}
+
+test "marks track original rows through fuzzy edits, empty results and duplicates" {
+    let s = Finder { lines: ["alpha", "alpine", "alpha", "東京"], opts: Options { multi: true, reverse: true } }
+    let f = pulse.Frame.new(32, 5)
+    draw(s, mut f)
+    for key in [97u32, 104u32, terminal.KEY_TAB, terminal.KEY_TAB, 122u32] {
+        assert update(mut s, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+    }
+    assert s.count() == 0 && s.marked == [0u64, 2u64]
+    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_BACKSPACE })
+    assert s.count() == 2
+    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_TAB })
+    assert s.marked == [2u64]
+    assert !update(mut s, pulse.Input { key: terminal.KEY_ENTER }) && s.accepted
+}
+
+test "non-ASCII matches render in a narrow viewport and can be cancelled" {
+    let s = Finder { lines: ["東京", "京都"] }
+    let f = pulse.Frame.new(6, 3)
+    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: 0x4eac })
+    assert s.count() == 2
+    draw(s, mut f)
+    assert !update(mut s, pulse.Input { key: terminal.KEY_ESCAPE }) && !s.accepted
+}

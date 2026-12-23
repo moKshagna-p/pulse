@@ -1,0 +1,279 @@
+namespace finder
+
+fn Finder.load(mut s: Finder, move data: str) {
+    let rows = if s.opts.read0 { data.split("\0") } else { data.lines() }
+    if s.opts.read0 && !rows.is_empty() && rows[rows.len() - 1].is_empty() { rows.truncate(rows.len() - 1) }
+    s.headers.clear()
+    if !s.opts.ansi && s.opts.headers == 0 {
+        s.lines = move rows
+    } else {
+        s.lines.clear()
+        for i in 0u64..rows.len() {
+            let line = if s.opts.ansi { strip(rows[i]) } else { rows[i].clone() }
+            if i < s.opts.headers {
+                if s.opts.with_nth.is_empty() { s.headers.push(move line) }
+                else { s.headers.push(fields(line, s.opts.with_nth, s.opts.delimiter)) }
+            } else { s.lines.push(move line) }
+        }
+    }
+    if s.opts.tac { s.lines.reverse() }
+    s.labels.clear()
+    if !s.opts.with_nth.is_empty() {
+        for line in s.lines { s.labels.push(fields(line, s.opts.with_nth, s.opts.delimiter)) }
+    }
+    s.search()
+}
+
+fn Finder.output(s: Finder, index: u64, mut out: std.bytes.Bytes) {
+    if !s.opts.accept_nth.is_empty() {
+        out.push_str(fields(s.lines[index], s.opts.accept_nth, s.opts.delimiter))
+    } else { out.push_str(s.lines[index]) }
+    out.push_byte(if s.opts.print0 { 0u8 } else { 10u8 })
+}
+
+fn Finder.finish(mut s: Finder) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    if s.opts.print_query || s.query_only {
+        out.push_str(s.query.text())
+        out.push_byte(if s.opts.print0 { 0u8 } else { 10u8 })
+    }
+    if s.query_only { std.sys.Stdio.write_out(out.view_of())?; return 0 }
+    if !s.opts.expect.is_empty() {
+        out.push_str(s.expected)
+        out.push_byte(if s.opts.print0 { 0u8 } else { 10u8 })
+    }
+    if s.opts.filter {
+        for i in 0u64..s.count() { s.output(s.original(i), mut out) }
+    } else {
+        if s.marked.is_empty() && s.count() > 0 { s.toggle() }
+        for i in s.marked { s.output(i, mut out) }
+    }
+    if std.sys.Stdio.is_tty(1) {
+        let text = std.bytes.Bytes.into_str_lossy(move out)
+        for line in text.lines() {
+            if terminal.has_term_hazard(line) { std.sys.Stdio.write_out(terminal.sanitize_visible(line))? }
+            else { std.sys.Stdio.write_out(line)? }
+            std.sys.Stdio.write_out("\n")?
+        }
+    } else { std.sys.Stdio.write_out(out.view_of())? }
+    if s.count() == 0 && s.marked.is_empty() { 1 } else { 0 }
+}
+
+fn command(script: str, s: Finder, expand: bool, width: u64 = 0, height: u64 = 0) -> std.sys.Command {
+    // User data is passed as shell arguments, never interpolated into the program.
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    if expand {
+        let values: Vec<str> = []
+        let body = expand_command(script, s, mut values)
+        std.sys.arg(mut cmd, "export FZF_PREVIEW_LINES=$height FZF_PREVIEW_COLUMNS=$width FZF_ITEM=\"$$1\" FZF_QUERY=\"$$2\"; shift 2; $body")
+        std.sys.arg(mut cmd, "fzf")
+        let row = if s.count() > 0 { s.lines[s.original(s.cursor.selected)] } else { "" }
+        std.sys.arg(mut cmd, row)
+        std.sys.arg(mut cmd, s.query.text())
+        for value in values { std.sys.arg(mut cmd, value) }
+    } else { std.sys.arg(mut cmd, script) }
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    cmd
+}
+
+fn capture(script: str, s: Finder, expand: bool) -> Option<str> needs { std.sys.Process } {
+    try {
+        let result = std.sys.Process.run(command(script, s, expand))?
+        .Some(result.stdout)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+}
+
+fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let preview: Option<std.sys.IoChild> = .None
+    let reload: Option<std.sys.IoChild> = .None
+    let result = run_ui(mut h, mut s, stream, mut preview, mut reload)
+    cancel(move reload)
+    cancel(move preview)
+    result
+}
+
+fn run_ui(mut h: terminal.Host, mut s: Finder, stream: bool, mut preview: Option<std.sys.IoChild>, mut reload: Option<std.sys.IoChild>) -> u8 needs { std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let size = h.size()
+    let f = pulse.Frame.new(size.ws_col, size.ws_row)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    let last = std.u64.MAX
+    let feed = Feed { done: !stream }
+    if s.bind("start", f.area().h) is .Some(false) { return if s.accepted { 0 } else { 130 } }
+    let loaded = false
+    loop {
+        if !loaded && feed.done && reload is .None {
+            loaded = true
+            if s.bind("load", f.area().h) is .Some(false) { return if s.accepted { 0 } else { 130 } }
+        }
+        if s.reload.take() is .Some(script) {
+            cancel(reload.take())
+            cancel(std.mem.replace(mut reload, spawn(command(script, s, true), false)))
+            feed.done = true
+        }
+        if poll_command(mut reload) is .Some(output) {
+            if output.status is .Code(code) && code == 0 {
+                s.invalidate()
+                s.cursor = pulse.TableState.new()
+                s.marked.clear()
+                s.load(output.stdout)
+                s.preview_dirty = true
+                s.failure = ""
+                loaded = false
+            } else { s.failure = "Command failed" }
+        }
+        if !feed.done && !feed.read(mut s) { return 2 }
+        if !loaded && feed.done && reload is .None { continue }
+        let index = if s.count() > 0 { s.original(s.cursor.selected) } else { std.u64.MAX }
+        let changed = index != last
+        if changed {
+            last = index
+            if !s.opts.preview.is_empty() && !s.preview_dirty { s.one_preview = "" }
+            if s.bind("focus", f.area().h) is .Some(false) { return if s.accepted { 0 } else { 130 } }
+        }
+        if (!s.opts.preview.is_empty() || !s.one_preview.is_empty()) && !s.opts.hidden {
+            let (_body, pane) = layout(s, f.area())
+            let inner = preview_body(s, pane)
+            s.preview_height = inner.h
+            if s.opts.preview_size == 0 && preview is .Some(_) {
+                // An invisible preview can have side effects. Finish it before the next one.
+                if changed { s.preview_dirty = true }
+            } else if (changed && !s.opts.preview.is_empty()) || s.preview_dirty {
+                s.preview_dirty = false
+                cancel(preview.take())
+                s.preview.clear()
+                let script = if s.one_preview.is_empty() { s.opts.preview } else { s.one_preview }
+                if index != std.u64.MAX || script.contains("{q}") || script.contains("{q:") || !s.marked.is_empty() {
+                    cancel(std.mem.replace(mut preview, spawn(command(script, s, true, inner.w, inner.h), true)))
+                }
+            }
+        } else { cancel(preview.take()) }
+        if poll_command(mut preview) is .Some(output) {
+            s.preview = output.stdout.lines()
+            let start = preview_offset(s.opts.preview_start, s, s.preview_height) ?? 0u64
+            s.preview_at = std.num.min(std.num.max(start, s.opts.preview_headers), std.num.max(1u64, s.preview.len()) - 1)
+        }
+        if s.opts.preview_size == 0 && !s.opts.hidden && !s.opts.preview.is_empty() && preview is .None && s.preview_dirty { continue }
+        f.begin()
+        draw(s, mut f)
+        rev += 1
+        let bytes = f.screen.present(rev)
+        if !h.show(mut f.screen, bytes) { return 2 }
+        let deadline = if preview is .Some(_) || reload is .Some(_) { h.now() + 1_000_000 } else if feed.done { 0u64 } else { h.now() + 16_000_000 }
+        let n = h.read(f.screen.wait_deadline(deadline), mut buf)
+        if n < 0 { return 2 }
+        f.screen.keys_from_host(h)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            let e = f.route(ev)
+            // The decoder maps both CR and LF to Enter. fzf binds LF to Ctrl-J.
+            let end = f.screen.keys.at
+            if e.key == terminal.KEY_ENTER && end > 0 && end <= f.screen.rx.len() && f.screen.rx.view_of()[end - 1] == 10 {
+                e.key = 'j'
+                e.mods = terminal.MOD_CTRL
+            }
+            if (e.key == 'c' || e.key == 'g') && (e.mods & terminal.MOD_CTRL) != 0 { return 130 }
+            let hidden = s.opts.hidden
+            if !update(mut s, move e) { return if s.accepted { 0u8 } else { 130u8 } }
+            if hidden && !s.opts.hidden && s.opts.preview_size == 0 && !s.opts.preview.is_empty() && s.count() > 0 {
+                last = s.original(s.cursor.selected)
+                s.preview_dirty = false
+                cancel(std.mem.replace(mut preview, spawn(command(s.opts.preview, s, true), true)))
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("Pulse finder (native Blood)\n")?; return 0 }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out("Usage: finder [OPTIONS] [FILE]\n  -f QUERY filter   -q QUERY initial query   -m multi   --reverse\n  -e exact   +s no sort   +x literal query   -i ignore case   +i case sensitive\n  --preview COMMAND   --read0   --print0   --nth FIELDS   --with-nth FIELDS\n  Tab mark   Enter accept   Esc cancel\n")?
+        return 0
+    }
+    let raw = std.sys.Env.var_non_empty("FZF_DEFAULT_OPTS") ?? ""
+    let file = if std.sys.Env.var_non_empty("FZF_DEFAULT_OPTS_FILE") is .Some(path) {
+        try { std.sys.Fs.read_text(path)? } catch {
+            std.Malformed { .. } => return 2,
+            std.sys.IoError { .. } => { std.sys.Stdio.write_err_bytes("Cannot read FZF_DEFAULT_OPTS_FILE\n")?; return 2 },
+        }
+    } else { "" }
+    let .Some(all) = defaults(file) else { return 2 }
+    let .Some(env) = defaults(raw) else { return 2 }
+    for arg in env { all.push(arg.clone()) }
+    for arg in args { all.push(arg.clone()) }
+    let .Some(opts) = parse(all) else {
+        std.sys.Stdio.write_err_bytes("Unsupported or invalid option. See finder --help\n")?
+        return 2
+    }
+    let s = Finder { lines: [], query: pulse.TextInputState.single_line().with_text(opts.query.clone()), opts: move opts }
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let pipe = if std.sys.stdin_stat() is .Some(st) { !(st.kind is .File) } else { true }
+        let stream = pipe && !std.sys.Stdio.is_tty(0) && s.opts.file.is_empty() && !s.opts.filter
+            && !s.opts.sync && !s.opts.tac && !s.opts.select_one && !s.opts.exit_zero && s.opts.headers == 0
+        let data = if stream { "" } else if !s.opts.file.is_empty() { std.sys.Fs.read_text(s.opts.file)? }
+            else if std.sys.Stdio.is_tty(0) {
+                let cmd = std.sys.Env.var_non_empty("FZF_DEFAULT_COMMAND") ?? "find . -type f ! -path '*/.*' -print"
+                if capture(cmd, s, false) is .Some(output) { output } else { s.failure = "Command failed: $cmd"; "" }
+            } else {
+                let input = std.bytes.Bytes.new()
+                while std.sys.Stdio.read_in(mut input)? > 0 {}
+                std.bytes.Bytes.into_str_lossy(move input)
+            }
+        s.load(move data)
+        if !s.opts.filter && !(s.opts.select_one && s.count() == 1) && !(s.opts.exit_zero && s.count() == 0) {
+            if !s.opts.history.is_empty() {
+                let fd = std.os.open(s.opts.history, std.os.O_CREAT | std.os.O_RDWR | std.os.O_CLOEXEC, 384)?
+                std.os.close_quiet(move fd)
+                s.recent.entries = std.sys.Fs.read_text(s.opts.history)?.lines()
+                s.recent.at = s.recent.entries.len()
+                s.recent.entries.push("")
+            }
+            let tty_fd = std.os.open("/dev/tty", std.os.O_RDWR | std.os.O_CLOEXEC, 0)?
+            defer std.os.close_quiet(move tty_fd)
+            let fd = tty_fd.borrow().raw_fd()
+            let host = terminal.host_open_fds(fd, fd, terminal.HostOptions { kitty: false, probes: false })
+            let code = if host.is_tty() { interactive(mut host, mut s, stream) } else { 2u8 }
+            let status = terminal.Host.close(move host)
+            if status != 0 { return 2 }
+            if code != 0 { return code }
+            s.save_query()?
+        }
+        s.finish()?
+    }
+}
+
+fn spawn(cmd: std.sys.Command, preview: bool) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = if preview { .MergeStdout } else { .Null }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        child.close_stdin()
+        .Some(move child)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+fn poll_command(mut job: Option<std.sys.IoChild>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let .Some(child) = job.take() else { return .None }
+    let status = try { child.wait_within(250000)? } catch {
+        std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return .None },
+    }
+    if status is .None {
+        cancel(std.mem.replace(mut job, .Some(move child)))
+        return .None
+    }
+    try { .Some(std.sys.IoChild.close(move child)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn cancel(move job: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move job {
+        .Some(child) => std.sys.IoChild.abort(move child),
+        .None => {},
+    }
+}

@@ -1,0 +1,52 @@
+namespace grocery
+
+// Pulse port of https://github.com/charmbracelet/bubbletea/tree/main/tutorials/basics
+fn groceries() -> pulse.Checklist<Vec<str>> {
+    let choices: Vec<str> = ["Buy carrots", "Buy celery", "Buy kohlrabi"]
+    pulse.Checklist.new(move choices)
+}
+
+fn draw(mut list: pulse.Checklist<Vec<str>>, mut f: pulse.Frame, full: bool) {
+    let area = f.area()
+    if area.h > list.count() {
+        let header = area.rows(if area.h >= 5 { 2u64 } else { 1u64 })
+        if full { f.text(header, "What should we buy at the market?", f.theme.text) }
+    }
+    list.draw(mut f, 1, area.rows(list.count()), full)
+    if full {
+        if area.h > 1 { let _gap = area.rows(1) }
+        f.text(area, "Press q to quit.", f.theme.text)
+    }
+}
+
+fn update(mut list: pulse.Checklist<Vec<str>>, move e: pulse.Input) -> bool {
+    if e.key == 'q' { return false }
+    if e.key == 'j' || e.key == 'k' || e.key == terminal.KEY_UP || e.key == terminal.KEY_DOWN
+        || e.key == terminal.KEY_ENTER || e.key == ' ' {
+        let _changed = list.update(1, e)
+    }
+    true
+}
+
+pub fn main() -> u8 {
+    let list = groceries()
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        return pulse.run(mut list, draw, update)
+    }
+}
+
+test "selection stops at both ends and checked items survive navigation" {
+    let list = groceries()
+    let f = pulse.Frame.new(40, 7)
+    draw(mut list, mut f, true)
+    for key in [terminal.KEY_UP, terminal.KEY_ENTER, terminal.KEY_DOWN, 106u32, 106u32, 32u32, 107u32] {
+        assert update(mut list, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+        f.begin_incremental()
+        draw(mut list, mut f, false)
+    }
+    assert list.checked(0) && !list.checked(1) && list.checked(2)
+    let fresh = pulse.Frame.new(40, 7)
+    draw(mut list, mut fresh, true)
+    assert f.matches(fresh)
+    assert !update(mut list, pulse.Input { key: 'q' })
+}

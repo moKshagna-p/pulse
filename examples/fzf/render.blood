@@ -1,0 +1,92 @@
+namespace fzfrender
+
+fn position(mut out: std.bytes.Bytes, from: u64, y: u64, x: u64) {
+    if from != y {
+        out.push_str("\x1b[")
+        out.push_u64(if y > from { y - from } else { from - y })
+        out.push_byte(if y > from { 66u8 } else { 65u8 })
+    }
+    out.push_byte(13)
+    if x > 0 {
+        out.push_str("\x1b[")
+        out.push_u64(x)
+        out.push_byte(67)
+    }
+}
+
+// Spans carry the offset of the exact SGR sequence, including extended underline styles.
+// Zero is reserved for untouched cells in this partial repaint.
+@export("pulse_fzf")
+pub fn render(width: u32, height: u32, start_y: u32, ops: [u32], text: [u8], styles: [u8], mut previous: [u64], mut dst: [u8]) -> u64 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || w > 65535 || h > 65535 || w * h != previous.len || ops.len % 3 != 0 { return 0 }
+    let source = try { std.text.from_utf8_slice(text)? } catch { std.Malformed { .. } => return 0 }
+    let f = pulse.Frame.new(width.to_u16(), height.to_u16())
+    let row = pulse.Rect {}
+    let i = 0u64
+    while i < ops.len {
+        let a = ops[i].to_u64()
+        let b = ops[i + 1].to_u64()
+        let style = ops[i + 2]
+        if style == 0 {
+            if a > w || b >= h { return 0 }
+            row = pulse.Rect { x: a, y: b, w: w - a, h: 1 }
+        } else {
+            if a > b || b > source.len() || !source.is_char_boundary(a) || !source.is_char_boundary(b)
+                || style > 0xffffff || style.to_u64() >= styles.len { return 0 }
+            f.span(mut row, source[a..b], terminal.style_fg(terminal.hex_color(style)))
+        }
+        i += 3
+    }
+    let out = std.bytes.Bytes.new()
+    let pen = 0u64
+    let cy = start_y.to_u64()
+    let cx = w
+    for y in 0u64..h {
+        if !terminal.is_row_damaged(f.screen.grid, y) { continue }
+        for x in 0u64..w {
+            let c = terminal.cell(f.screen.grid, x, y)
+            let id = c.b & 0xffffff
+            if id == 0 { continue }
+            let at = y * w + x
+            let glyph = terminal.unpack_glyph(c.a)
+            // Pooled grapheme indices have meaning only inside this frame.
+            let value = (id << 32) | glyph.to_u64()
+            if previous[at] == value { continue }
+            previous[at] = if terminal.is_pooled_glyph(glyph) { 0u64 } else { value }
+            let cells = terminal.unpack_width(c.a).to_u64()
+            if cells == 0 { continue }
+            if x != cx || y != cy { position(mut out, cy, y, x) }
+            if id != pen {
+                let end = std.bytes.find_byte(styles, id, styles.len, 0)
+                out.push_bytes(styles[id..end])
+                pen = id
+            }
+            terminal.write_cell_utf8(f.screen.grid, c.a, mut out)
+            cx = x + cells
+            cy = y
+        }
+    }
+    if pen != 0 { out.push_str("\x1b[0m") }
+    position(mut out, cy, row.y, row.x)
+    if out.len() > dst.len { return 0 }
+    let bytes = out.view_of()
+    for j in 0u64..bytes.len { dst[j] = bytes[j] }
+    bytes.len
+}
+
+test "a repeated styled row emits only the cursor, changing style repaints it" {
+    let cells: [u64; 4] = [0u64; 4]
+    let dst: [u8; 80] = [0u8; 80]
+    let ops: [u32; 9] = [0,0,0, 0,2,1, 0,0,0]
+    let styles = "\0\x1b[1m\0\x1b[2m\0"
+    let n = render(4, 1, 0, ops, "ab", styles, mut cells, mut dst)
+    assert std.text.from_utf8_slice(dst[0..n])? == "\r\x1b[1mab\x1b[0m\r"
+    assert render(4, 1, 0, ops, "ab", styles, mut cells, mut dst) == 1
+    ops[5] = 6
+    let m = render(4, 1, 0, ops, "ab", styles, mut cells, mut dst)
+    assert std.text.from_utf8_slice(dst[0..m])? == "\r\x1b[2mab\x1b[0m\r"
+    ops[4] = 1
+    assert render(4, 1, 0, ops, "界", styles, mut cells, mut dst) == 0
+}

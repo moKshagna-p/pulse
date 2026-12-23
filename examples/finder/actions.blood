@@ -1,0 +1,207 @@
+namespace finder
+
+fn key_name(e: pulse.Input) -> str {
+    if e.key == terminal.KEY_TAB { return if (e.mods & terminal.MOD_SHIFT) != 0 { "btab" } else { "tab" } }
+    if e.key == terminal.KEY_ENTER { return "enter" }
+    if e.key == terminal.KEY_ESCAPE { return "esc" }
+    if e.key == terminal.KEY_DOWN { return "down" }
+    if e.key == terminal.KEY_UP { return "up" }
+    if e.key == terminal.KEY_BACKSPACE { return "backspace" }
+    if e.key >= terminal.KEY_F1 && e.key < terminal.KEY_F1 + 12 { return "f${e.key - terminal.KEY_F1 + 1}" }
+    if e.key == 0 || e.key > 0x10ffff { return "" }
+    let letter = std.text.from_scalar(e.key)
+    if (e.mods & terminal.MOD_CTRL) != 0 { return "ctrl-$letter" }
+    if (e.mods & terminal.MOD_ALT) != 0 { return "alt-$letter" }
+    if e.key == ' ' { return "space" }
+    letter
+}
+
+fn argument(action: str, name: str) -> Option<str> {
+    if action.starts_with("$name:") { return .Some(action[name.len() + 1..action.len()].clone()) }
+    if action.starts_with("$name(") && action.ends_with(")") { return .Some(action[name.len() + 1..action.len() - 1].clone()) }
+    .None
+}
+
+fn Finder.action(mut s: Finder, action: str, height: u64) -> bool {
+    let n = s.count()
+    if action == "disable-search" || action == "enable-search" || action == "toggle-search" {
+        s.opts.disabled = if action == "toggle-search" { !s.opts.disabled } else { action == "disable-search" }
+        s.search()
+        s.cursor.clamp(s.count(), height)
+    }
+    if argument(action, "search") is .Some(value) { s.search_for(value); s.cursor.clamp(s.count(), height) }
+    if action.starts_with("preview-") { s.scroll_preview(action) }
+    if action == "abort" { return false }
+    if action == "print-query" { s.query_only = true; s.accepted = true; return false }
+    if action == "replace-query" && n > 0 {
+        let value = s.lines[s.original(s.cursor.selected)].clone()
+        s.query.set_text(value)
+        s.search()
+        s.cursor.select(0, s.count(), height)
+    }
+    if action == "accept" { s.accepted = true; return false }
+    if action == "accept-non-empty" || action == "accept-or-print-query" {
+        let empty = n == 0 && s.marked.is_empty()
+        if action == "accept-non-empty" && empty && !s.lines.is_empty() { return true }
+        s.query_only = empty && action == "accept-or-print-query"
+        s.accepted = true
+        return false
+    }
+    if action == "previous-history" || action == "next-history" { s.recall(action == "previous-history") }
+    if argument(action, "unbind") is .Some(name) {
+        for i in 0u64..s.opts.binds.len() {
+            if s.opts.binds[i].starts_with("$name:") { s.opts.binds[i] = "" }
+        }
+    }
+    if argument(action, "reload-sync") is .Some(command) { s.reload = .Some(move command) }
+    if argument(action, "reload") is .Some(command) { s.reload = .Some(move command) }
+    if action == "show-input" { s.opts.input = true }
+    if action == "hide-input" { s.opts.input = false }
+    if action == "toggle-input" { s.opts.input = !s.opts.input }
+    if argument(action, "change-ghost") is .Some(value) { s.opts.ghost = move value }
+    if argument(action, "change-query") is .Some(value) { s.query.set_text(value); s.search(); s.cursor.select(0, s.count(), height) }
+    if argument(action, "change-prompt") is .Some(value) { s.opts.prompt = move value }
+    if argument(action, "change-header") is .Some(value) { s.opts.header = move value }
+    if argument(action, "preview") is .Some(value) { s.one_preview = move value; s.opts.hidden = false; s.preview_dirty = true }
+    if action == "refresh-preview" && !s.opts.preview.is_empty() { s.one_preview = ""; s.preview_dirty = true }
+    if argument(action, "change-preview") is .Some(value) { s.opts.preview = move value; s.preview_dirty = true }
+    if argument(action, "put") is .Some(value) { let _ = s.query.insert(value); s.search(); s.cursor.clamp(s.count(), height) }
+    if argument(action, "pos") is .Some(value) {
+        let i = field_index(value, n, 0)
+        s.cursor.select(if value == "0" { 0u64 } else { i }, n, height)
+    }
+    if action == "change-multi" { s.opts.multi = true; s.opts.limit = std.u64.MAX }
+    if argument(action, "change-multi") is .Some(value) {
+        let limit = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return true, std.Overflow { .. } => return true }
+        s.opts.multi = limit > 0
+        s.opts.limit = if limit > 0 { limit } else { std.u64.MAX }
+        if s.marked.len() > limit { s.marked.truncate(limit); s.preview_dirty = true }
+    }
+    if action == "clear-selection" { s.marked.clear(); s.preview_dirty = true }
+    if s.opts.multi && n > 0 && (action == "select" || action == "deselect") {
+        let marked = s.mark(s.original(s.cursor.selected)) is .Some(_)
+        if marked == (action == "deselect") { s.toggle() }
+    }
+    if action == "toggle-preview" || action == "show-preview" { s.preview_dirty = true }
+    if action == "toggle-preview" { s.opts.hidden = !s.opts.hidden }
+    if action == "show-preview" { s.opts.hidden = false }
+    if action == "hide-preview" { s.opts.hidden = true }
+    if action == "clear-query" { s.query.clear(); s.search(); s.cursor.clamp(s.count(), height) }
+    if action == "toggle-sort" {
+        s.opts.sorted = !s.opts.sorted
+        let query = s.searched.clone()
+        s.invalidate()
+        s.search_for(query)
+    }
+    if action == "first" { s.cursor.select(0, n, height) }
+    if action == "last" { s.cursor.select(n, n, height) }
+    if action == "toggle" && n > 0 && s.opts.multi { s.toggle() }
+    if s.opts.multi && (action == "select-all" || action == "toggle-all" || action == "deselect-all") {
+        s.preview_dirty = true
+        let before = Set.new<u64>()
+        for i in s.marked { before.insert(i) }
+        if action != "select-all" {
+            let visible = Set.new<u64>()
+            for i in 0u64..n { visible.insert(s.original(i)) }
+            let keep: Vec<u64> = []
+            for i in s.marked { if !visible.contains(i) { keep.push(i) } }
+            s.marked = move keep
+            if action == "deselect-all" { return true }
+        }
+        for i in 0u64..n {
+            let id = s.original(i)
+            if !before.contains(id) && s.marked.len() < s.opts.limit { s.marked.push(id) }
+        }
+    }
+    if action == "down" || action == "up" {
+        let _ = s.cursor.move_by(if (action == "down") == s.opts.reverse { 1i64 } else { -1i64 }, n, height)
+    }
+    true
+}
+
+fn Finder.bind(mut s: Finder, name: str, height: u64) -> Option<bool> {
+    if s.opts.expect.contains(name) { s.expected = name.clone(); s.accepted = true; return .Some(false) }
+    let prefix = "$name:"
+    let i = s.opts.binds.len()
+    while i > 0 {
+        i -= 1
+        let bind = s.opts.binds[i].clone()
+        if bind.starts_with(prefix) {
+            let command = bind[prefix.len()..bind.len()].clone()
+            let actions = split_actions(command, 43)
+            for action in actions {
+                if !s.opts.input && (action == "put" || action == "replace-query" || action == "clear-query"
+                    || action == "previous-history" || action == "next-history" || argument(action, "put") is .Some(_)
+                    || argument(action, "change-query") is .Some(_)) { continue }
+                if action == "put" { let _ = s.query.insert(name); s.search(); s.cursor.clamp(s.count(), height); continue }
+                if !s.action(action, height) { return .Some(false) }
+            }
+            return .Some(true)
+        }
+    }
+    .None
+}
+
+// Keep separators in parenthesized commands and the rest of a colon argument.
+fn split_actions(text: str, sep: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start = 0u64
+    let depth = 0u64
+    let colon = sep == 43
+    let escape = false
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if escape { escape = false; continue }
+        if b == 92 { escape = true; continue }
+        if b == 40 { depth += 1 }
+        if b == 41 && depth > 0 { depth -= 1 }
+        if depth != 0 { continue }
+        if b == 58 {
+            if colon { break }
+            colon = true
+        }
+        if b == sep {
+            parts.push(text[start..i].clone())
+            start = i + 1
+            colon = sep == 43
+        }
+    }
+    parts.push(text[start..text.len()].clone())
+    parts
+}
+
+test "binding separators inside commands are preserved" {
+    assert split_actions("a:reload(echo x,y)+first,b:accept", 44) == ["a:reload(echo x,y)+first", "b:accept"]
+    assert split_actions("reload(echo {+})+first", 43) == ["reload(echo {+})", "first"]
+}
+
+fn supported(action: str) -> bool {
+    for name in ["abort", "accept", "accept-non-empty", "accept-or-print-query", "print-query", "replace-query",
+                 "previous-history", "next-history", "put", "change-multi", "clear-selection", "select", "deselect",
+                 "toggle-preview", "show-preview", "hide-preview", "clear-query", "toggle-sort", "first", "last",
+                 "toggle", "select-all", "toggle-all", "deselect-all", "down", "up", "disable-search", "enable-search",
+                 "toggle-input", "hide-input", "show-input", "toggle-search", "ignore", "refresh-preview", "preview-top", "preview-bottom",
+                 "preview-up", "preview-down", "preview-page-up", "preview-page-down",
+                 "preview-half-page-up", "preview-half-page-down"] {
+        if name == action { return true }
+    }
+    for name in ["unbind", "reload", "reload-sync", "change-query", "change-ghost", "change-prompt", "change-header", "change-preview",
+                 "put", "pos", "change-multi", "search", "preview"] {
+        if argument(action, name) is .Some(_) { return true }
+    }
+    false
+}
+
+test "unsupported actions fail option parsing instead of consuming a key" {
+    assert parse(["--bind", "enter:missing"]) is .None
+    assert parse(["--bind", "enter:toggle+accept"]) is .Some(_)
+}
+
+test "hidden input blocks edits until a binding explicitly shows it" {
+    let s = Finder { lines: ["alpha", "beta"], opts: Options { input: false, binds: [
+        "a:put(x)+change-query(beta)", "b:show-input+change-query(alpha)+hide-input"
+    ] } }
+    assert s.bind("a", 5) == .Some(true) && s.query.is_empty()
+    assert s.bind("b", 5) == .Some(true) && s.query.text() == "alpha"
+    assert !s.opts.input && s.count() == 1
+}

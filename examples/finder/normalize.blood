@@ -1,0 +1,65 @@
+namespace finder
+
+// fzf v0.71.0 src/algo/normalize.go, grouped by target rune. See ../fzf/LICENSE-fzf.
+fn normalize(c: u32) -> u32 {
+    if c < 192 || c > 0xff61 { return c }
+    if c >= 0xff01 && c <= 0xff5e { return c - 0xfee0 }
+    if c == 0xff61 { return 46 }
+    let s = std.text.from_scalar(c)
+    if "áăǎâäȧạȁàảȃāąẚåḁãͣɐɑắấằầẳẩẵẫặậ".contains(s) { return 97 }
+    if "ḃḅɓḇƀƃ".contains(s) { return 98 }
+    if "ćčçĉɕċƈȼͨʗↄ".contains(s) { return 99 }
+    if "ďḑḓȡḋḍɗḏđɖƌͩ".contains(s) { return 100 }
+    if "éĕěȩḙêëėẹȅèẻɝȇēęɇḛẽͤʚɞɛɘɜǝᴈếềểễệ".contains(s) { return 101 }
+    if "ḟƒ".contains(s) { return 102 }
+    if "ǵğǧģĝġɠḡǥɡ".contains(s) { return 103 }
+    if "ḫȟḩĥḧḣḥʮɦẖħͪɥₕ".contains(s) { return 104 }
+    if "íĭǐîïịȉìỉȋīįɨḭĩͥıᴉᵢⁱ".contains(s) { return 105 }
+    if "ǰĵʝɉɟȷ".contains(s) { return 106 }
+    if "ḱǩķḳƙḵʞₖ".contains(s) { return 107 }
+    if "ĺƚɬľļḽȴḷḻŀɫɭłₗ".contains(s) { return 108 }
+    if "ḿṁṃɱɰͫᴟɯₘ".contains(s) { return 109 }
+    if "ńňņṋȵṅṇǹɲṉƞɳñₙ".contains(s) { return 110 }
+    if "óŏǒôöȯọőȍòỏơȏōǫøᴓõͦɵᴗɔᴑᴒᴖốớồờổởỗỡộợ".contains(s) { return 111 }
+    if "ṕṗƥₚ".contains(s) { return 112 }
+    if "ɋʠ".contains(s) { return 113 }
+    if "ŕřŗṙṛȑɾɿɻȓṟɼɺɍɽͬɹᵣ".contains(s) { return 114 }
+    if "śšşŝșṡẛṣʂȿſßₛ".contains(s) { return 115 }
+    if "ťţṱțȶẗṫṭƭṯƫʈŧͭʇₜ".contains(s) { return 116 }
+    if "ʉúŭǔṷûṳüụűȕùủưȗūųůṵũͧᴝᴞᵤứừửữự".contains(s) { return 117 }
+    if "ṿʋṽͮʌᵥ".contains(s) { return 118 }
+    if "ẃŵẅẇẉẁẘʍ".contains(s) { return 119 }
+    if "ẍẋͯ".contains(s) { return 120 }
+    if "ýŷÿẏỵỳỷƴȳẙɏỹʎ".contains(s) { return 121 }
+    if "źžẑʑżẓȥẕʐƶɀ".contains(s) { return 122 }
+    if "ÁÂÄÀÅȺÃᴀẮẤẰẦẲẨẴẪẶẬ".contains(s) { return 65 }
+    if "ƁɃʙᴃ".contains(s) { return 66 }
+    if "ÇȻᴄ".contains(s) { return 67 }
+    if "ƊƉᴅ".contains(s) { return 68 }
+    if "ÉÊËÈɆƐƎᴇẾỀỂỄỆ".contains(s) { return 69 }
+    if "Ɠʛɢ".contains(s) { return 71 }
+    if "ʜ".contains(s) { return 72 }
+    if "ÍÎÏİÌƗɪ".contains(s) { return 73 }
+    if "Ɉᴊ".contains(s) { return 74 }
+    if "ᴋ".contains(s) { return 75 }
+    if "Ƚᴌʟ".contains(s) { return 76 }
+    if "Ɯᴍ".contains(s) { return 77 }
+    if "ƝȠÑɴᴎ".contains(s) { return 78 }
+    if "ÓÔÖÒƟØÕƆᴏᴐỐỚỒỜỔỞỖỠỘỢ".contains(s) { return 79 }
+    if "ᴘ".contains(s) { return 80 }
+    if "Ɋ".contains(s) { return 81 }
+    if "Ɍʀʁᴙᴚ".contains(s) { return 82 }
+    if "ȾƮᴛ".contains(s) { return 84 }
+    if "ɄÚÛÜÙᴜỨỪỬỮỰ".contains(s) { return 85 }
+    if "ƲɅᴠ".contains(s) { return 86 }
+    if "ᴡ".contains(s) { return 87 }
+    if "ÝŸɎʏ".contains(s) { return 89 }
+    if "ᴢ".contains(s) { return 90 }
+    c
+}
+
+fn normalized(line: str) -> str {
+    let out = ""
+    for c in line.chars() { std.text.push_scalar(mut out, normalize(c)) }
+    out
+}

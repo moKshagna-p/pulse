@@ -1,0 +1,33 @@
+namespace finder
+
+struct QueryHistory {
+    entries: Vec<str> = []
+    at: u64 = 0
+}
+
+fn Finder.recall(mut s: Finder, previous: bool) {
+    if s.recent.entries.is_empty() { return }
+    let i = s.recent.at
+    s.recent.entries[i] = s.query.text().clone()
+    if previous && i > 0 { s.recent.at -= 1 }
+    if !previous && i + 1 < s.recent.entries.len() { s.recent.at += 1 }
+    s.query.set_text(s.recent.entries[s.recent.at].clone())
+    s.search()
+    s.cursor = pulse.TableState.new()
+}
+
+fn Finder.save_query(s: Finder) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if s.opts.history.is_empty() || s.query.is_empty() { return }
+    // Only the accepted query is persisted. Edits to earlier entries are temporary.
+    let lines = std.sys.Fs.read_text(s.opts.history)?.lines()
+    let start = if lines.len() >= s.opts.history_size { lines.len() - s.opts.history_size + 1 } else { 0u64 }
+    let data = std.bytes.Bytes.new()
+    for i in start..lines.len() { data.push_str(lines[i]); data.push_byte(10) }
+    data.push_str(s.query.text())
+    data.push_byte(10)
+    let file = std.sys.AtomicFile.create(s.opts.history, 384)?
+    try { file.write_all(data.view_of())? } catch {
+        err => { std.sys.AtomicFile.abort(move file); fail err },
+    }
+    std.sys.AtomicFile.commit(move file)?
+}

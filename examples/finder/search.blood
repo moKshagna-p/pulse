@@ -1,0 +1,173 @@
+namespace finder
+
+struct Term {
+    text: str
+    kind: fuzzy.TermKind
+    negate: bool
+    alternative: bool
+    fold: bool
+    normalize: bool
+}
+
+fn terms(query: str, o: Options) -> Vec<Term> {
+    let parsed: Vec<fuzzy.Term> = if o.extended { fuzzy.parse_terms(query, if o.exact { .Exact } else { .Fuzzy }) }
+        else { [fuzzy.Term { text: query.clone(), kind: if o.exact { .Exact } else { .Fuzzy }, negate: false }] }
+    let result: Vec<Term> = []
+    let alternative = false
+    for t in parsed {
+        if o.extended && t.text == "|" && !result.is_empty() { alternative = true; continue }
+        let lower = std.text.lower(t.text)
+        let fold = o.mode is .Insensitive || (o.mode is .Smart && lower == t.text)
+        let text = if fold { lower.clone() } else { t.text.clone() }
+        let norm = !o.literal && normalized(text) == text
+        result.push(Term { text: move text, kind: t.kind, negate: t.negate, alternative: alternative, fold: fold, normalize: norm })
+        alternative = false
+    }
+    result
+}
+
+fn match_line(t: Term, line: str, o: Options, mut cols: Vec<Column>, mut matcher: fuzzy.Matcher) -> Hit {
+    let fold = if t.fold { fuzzy.CaseFold.Fold } else { fuzzy.CaseFold.Sensitive }
+    let backward = o.ties.contains("end") && !o.ties.contains("begin")
+    if t.kind is .Fuzzy {
+        if !fuzzy.is_subseq(t.text, line, fold) { return Hit { score: -1 } }
+        if o.v1 || (!t.text.is_empty() && line.len() > 102400 / t.text.len()) {
+            return greedy(t.text, line, t.fold, o.scheme, backward)
+        }
+        return score(t.text, line, t.fold, o.scheme, backward, mut cols)
+    }
+    let kind: fuzzy.Anchor = match t.kind {
+        .Prefix => fuzzy.Anchor.Prefix, .Suffix => .Suffix, .Whole => .Whole, .Boundary => .Boundary, _ => .Exact,
+    }
+    let slot = fuzzy.AnchorSlot.new(t.text, fold)
+    if matcher.anchored_span(slot, line, kind) is .Some(span) {
+        let a = span.start
+        let b = span.end
+        let path = o.scheme == .Path
+        let prev = if a == 0 { if path { 2u8 } else { 0u8 } } else { class(line.byte(a - 1), path) }
+        let extra = bonus(prev, class(line.byte(a), path), o.scheme)
+        let points = 16 * t.text.len().to_i64() + extra * 2
+        if t.kind is .Boundary {
+            points = 16 * t.text.len().to_i64() + extra
+            let deduct = extra - 7
+            if a > 0 && line.byte(a - 1) == '_' { points -= deduct + 1; deduct = 1 }
+            if b < line.len() && line.byte(b) == '_' { points -= deduct }
+        }
+        return Hit { score: points, start: a, end: b }
+    }
+    Hit { score: -1 }
+}
+
+fn evaluate(pattern: Vec<Term>, line: str, o: Options, mut cols: Vec<Column>, mut matcher: fuzzy.Matcher) -> Hit {
+    let total = Hit {}
+    let ok = false
+    let ascii = std.bytes.is_ascii(line)
+    for j in 0u64..pattern.len() {
+        let t = pattern[j]
+        if j > 0 && !t.alternative && !ok { return Hit { score: -1 } }
+        if t.alternative && ok { continue }
+        let h = if !ascii && (t.fold || t.normalize) {
+            let text = if t.fold { std.text.lower(line) } else { line.clone() }
+            if t.normalize { match_line(t, normalized(text), o, mut cols, mut matcher) }
+            else { match_line(t, text, o, mut cols, mut matcher) }
+        } else { match_line(t, line, o, mut cols, mut matcher) }
+        ok = (h.score >= 0) != t.negate
+        if ok && !t.negate {
+            total.score += h.score
+            if total.end == 0 || h.start < total.start { total.start = h.start }
+            total.end = std.num.max(total.end, h.end)
+        }
+    }
+    if ok || pattern.is_empty() { total } else { Hit { score: -1 } }
+}
+
+fn Finder.invalidate(mut s: Finder) {
+    s.history.clear()
+    s.cached_rows = 0
+    s.searched = ""
+}
+
+fn Finder.search(mut s: Finder) {
+    if s.opts.preview.contains("{q") || s.opts.preview.contains("{*") { s.preview_dirty = true }
+    if s.opts.disabled { return }
+    let query = s.query.text()
+    s.search_for(query)
+}
+
+fn Finder.search_for(mut s: Finder, query: str) {
+    let old = std.mem.replace(mut s.searched, query.clone())
+    if s.opts.sorted && !s.opts.filter && !old.is_empty() && s.hits.len() <= 100000 {
+        if s.cached_rows + s.hits.len() > 100000 || s.history.len() >= 32 {
+            s.history.clear()
+            s.cached_rows = 0
+        }
+        s.cached_rows += s.hits.len()
+        s.history.insert(old.clone(), std.mem.take(mut s.hits))
+    }
+    s.hits.clear()
+    if s.history.remove(query) is .Some(prior) {
+        s.cached_rows -= prior.len()
+        s.hits = move prior
+        return
+    }
+    if query.is_empty() { return }
+    let pattern = terms(query, s.opts)
+    let ranked = false
+    for term in pattern { if !term.negate { ranked = s.opts.sorted; break } }
+    let matcher = fuzzy.Matcher.new(s.opts.mode)
+    let cols: Vec<Column> = []
+    // Only plain literal extensions have a monotone candidate set.
+    let narrow = !old.is_empty() && query.starts_with(old) && std.bytes.is_ascii(query)
+        && !query.contains(" ") && !query.contains("!") && !query.contains("|")
+        && !query.contains("'") && !query.contains("$$") && !query.contains("^") && !query.contains("\\")
+    let prior = s.history.get_view(old)
+    let count = if narrow && prior is .Some(prev) { prev.len() } else { s.lines.len() }
+    for k in 0u64..count {
+        let i = if narrow && prior is .Some(prev) { prev[k].index } else { k }
+        let line = s.label(i)
+        let h = if s.opts.nth.is_empty() { evaluate(pattern, line, s.opts, mut cols, mut matcher) }
+            else { evaluate(pattern, fields(line, s.opts.nth, s.opts.delimiter), s.opts, mut cols, mut matcher) }
+        if h.score < 0 { continue }
+        h.index = i
+        if ranked {
+            for j in 0u64..s.opts.ties.len() { h.tie[j] = tie_value(s.opts.ties[j], line, h) }
+        }
+        s.hits.push(h)
+    }
+    if ranked {
+        if s.opts.ties.len() == 1 && s.opts.ties[0] == "length" && s.hits.len() >= 512 && !(narrow && prior is .Some(_)) {
+            if dense_sort(mut s.hits) { return }
+        }
+        s.hits.sort_unstable_by(compare)
+    }
+}
+
+// Like pulse.emit_dense, this stable counting sort requires input-order candidates.
+fn dense_sort(mut hits: Vec<Hit>) -> bool {
+    let high = 0i64
+    let longest = 0u64
+    for h in hits {
+        high = std.num.max(high, h.score)
+        longest = std.num.max(longest, h.tie[0])
+    }
+    if high > 65536 || longest > 1024 { return false }
+    let stride = longest + 1
+    let count = (high.to_u64() + 1) * stride
+    if count > 131072 || count > hits.len() * 8 { return false }
+    let offsets = Vec.filled<u64>(count, 0)
+    for h in hits { offsets[(high - h.score).to_u64() * stride + h.tie[0]] += 1 }
+    let at = 0u64
+    for i in 0u64..count {
+        let size = offsets[i]
+        offsets[i] = at
+        at += size
+    }
+    let sorted = Vec.filled<Hit>(hits.len(), Hit {})
+    for h in hits {
+        let key = (high - h.score).to_u64() * stride + h.tie[0]
+        sorted[offsets[key]] = h
+        offsets[key] += 1
+    }
+    hits = move sorted
+    true
+}

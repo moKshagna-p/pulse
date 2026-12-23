@@ -1,0 +1,49 @@
+--- a/src/tui/light.go
++++ b/src/tui/light.go
+@@ -40,2 +40,3 @@
+ func (r *LightRenderer) PassThrough(str string) {
++	r.pulse.raw = true
+ 	r.queued.WriteString("\x1b7" + str + "\x1b8")
+@@ -82,3 +83,7 @@
+ 	}
++	start := r.queued.Len()
+ 	r.queued.WriteString(string(runes))
++	if !allowNLCR {
++		r.pulseText(start, resetCode)
++	}
+ }
+@@ -86,2 +91,8 @@
+ func (r *LightRenderer) csi(code string) string {
++	if !strings.HasSuffix(code, "m") && !strings.HasSuffix(code, "A") && !strings.HasSuffix(code, "B") && !strings.HasSuffix(code, "C") {
++		if len(r.pulse.ops) > 0 {
++			r.pulse.raw = true
++		}
++		r.pulse.cells = nil
++	}
+ 	fullcode := "\x1b[" + code
+@@ -93,3 +104,3 @@
+ 	if r.queued.Len() > 0 {
+-		raw := "\x1b[?7l\x1b[?25l" + r.queued.String()
++		raw := "\x1b[?7l\x1b[?25l" + r.paint()
+ 		if r.showCursor {
+@@ -129,2 +140,3 @@
+ 	queued        strings.Builder
++	pulse         pulseBatch
+ 	y             int
+@@ -251,3 +263,3 @@
+ func (r *LightRenderer) move(y int, x int) {
+-	// w.csi("u")
++	r.pulseMove(x, y)
+ 	if r.y < y {
+@@ -1031,2 +1043,3 @@
+ func (r *LightRenderer) Refresh() {
++	r.pulse.cells = nil
+ 	r.updateTerminalSize()
+@@ -1475,2 +1488,3 @@
+ func (w *LightWindow) LinkBegin(uri string, params string) {
++	w.renderer.pulse.raw = true
+ 	w.renderer.queued.WriteString("\x1b]8;" + params + ";" + uri + "\x1b\\")
+@@ -1479,2 +1493,3 @@
+ func (w *LightWindow) LinkEnd() {
++	w.renderer.pulse.raw = true
+ 	w.renderer.queued.WriteString("\x1b]8;;\x1b\\")

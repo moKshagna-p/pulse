@@ -1,0 +1,58 @@
+namespace finder
+
+fn preview_offset(expr: str, s: Finder, height: u64) -> Option<u64> {
+    let at = 0u64
+    let line = 0u64
+    let page = height - std.num.min(height, s.opts.preview_headers)
+    while at < expr.len() {
+        let minus = expr.byte(at) == '-'
+        if minus || expr.byte(at) == '+' { at += 1 }
+        if at == expr.len() { return .None }
+        let fraction = expr.byte(at) == '/'
+        if fraction { at += 1 }
+        let start = at
+        let token = ""
+        if !fraction && at < expr.len() && expr.byte(at) == '{' {
+            let end = std.text.find_byte_in(expr, at, expr.len(), 125)
+            if end == expr.len() { return .None }
+            let spec = expr[at + 1..end]
+            let args: Vec<str> = []
+            if spec.starts_with("+") || spec.starts_with("*") || !placeholder(spec, s, mut args) { return .None }
+            for c in args[0].chars() { if c >= 48 && c <= 57 { std.text.push_scalar(mut token, c) } }
+            if token.is_empty() { token = "0" }
+            at = end + 1
+        } else {
+            while at < expr.len() && expr.byte(at) >= 48 && expr.byte(at) <= 57 { at += 1 }
+            if at == start { return .None }
+            token = expr[start..at].clone()
+        }
+        let n = try { std.num.parse_u64(token)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        if fraction {
+            if n == 0 || at != expr.len() { return .None }
+            line -= std.num.min(line, page / n)
+        } else if minus { line -= std.num.min(line, n) }
+        else { line += std.num.min(std.u64.MAX - line, n) }
+    }
+    .Some(std.num.max(1u64, line) - 1)
+}
+
+fn Finder.scroll_preview(mut s: Finder, action: str) {
+    let total = s.preview.len()
+    let height = s.preview_height
+    let first = s.opts.preview_headers
+    if total <= height || height <= first { return }
+    let page = height - first
+    let amount = if action.starts_with("preview-half-") { page / 2 } else if action.starts_with("preview-page-") { page } else { 1u64 }
+    let at = std.num.max(first, s.preview_at)
+    if action == "preview-top" { s.preview_at = first }
+    else if action == "preview-bottom" { s.preview_at = total - page }
+    else if action.ends_with("-up") { s.preview_at = at - std.num.min(at - first, amount) }
+    else { s.preview_at = std.num.min(total - 1, at + amount) }
+}
+
+test "preview offsets use selected fields and exclude fixed headers from page height" {
+    let s = Finder { lines: ["file :123:"], opts: Options { preview_headers: 3 } }
+    assert preview_offset("+{2}-2", s, 13) == .Some(120u64)
+    assert preview_offset("+{2}-/2", s, 13) == .Some(117u64)
+    assert preview_offset("+10-/0", s, 13) is .None
+}
