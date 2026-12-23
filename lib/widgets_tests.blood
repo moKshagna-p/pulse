@@ -1,0 +1,104 @@
+namespace pulse
+
+test "clip wide text without overwriting neighbors or emitting controls" {
+    let f = Frame.new(18, 4)
+    f.begin()
+    f.text(Rect { x: 2, w: 1, h: 1 }, "!", f.theme.text)
+    f.text(Rect { w: 2, h: 1 }, "東京", f.theme.text)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "東"
+    assert terminal.cell_text(f.screen.grid, 2, 0) == "!"
+    f.text(Rect { y: 1, w: 18, h: 1 }, "a\x1b]52;c;evil\x07", f.theme.text)
+    assert f.screen.present(1) > 0
+    assert !f.screen.out.to_str()?.contains("\x1b]52;")
+}
+
+test "focus wraps and the topmost hit wins" {
+    let f = Frame.new(20, 6)
+    let r = f.area()
+    f.button(4, r, "Under")
+    f.button(9, r.center(6, 2), "Over")
+    assert f.focus == 4
+    let tab = terminal.Event.Key { code: terminal.KEY_TAB, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS }
+    assert f.route(tab).target == 9
+    assert f.route(tab).target == 4
+    let hit = f.route(terminal.Event.Mouse { col: 8, row: 2, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 })
+    assert hit.activates(9) && hit.x == 1 && hit.y == 0
+    assert f.focus == 9
+    let wheel = f.route(terminal.Event.Mouse { col: 0, row: 0, button: 0, kind: terminal.MOUSE_SCROLL_DOWN, mods: 0 })
+    assert wheel.target == 4 && wheel.key == terminal.KEY_DOWN && f.focus == 9
+}
+
+test "field accepts UTF-8 and excludes navigation keys" {
+    let value = "a"
+    let e = Input { target: 1, key: 26481 }
+    assert e.edit(1, mut value)
+    assert value == "a東"
+    e.key = terminal.KEY_LEFT
+    assert !e.edit(1, mut value)
+    e.key = terminal.KEY_BACKSPACE
+    assert e.edit(1, mut value)
+    assert value == "a"
+}
+
+test "progress clamps and list skips offscreen lines" {
+    let f = Frame.new(5, 3)
+    let area = f.area()
+    f.progress(area.rows(1), 110)
+    f.list(1, area, ["a", "b", "c"], 1)
+    assert terminal.cell_text(f.screen.grid, 4, 0) == "█"
+    assert terminal.cell_text(f.screen.grid, 0, 1) == "b"
+    assert terminal.cell_text(f.screen.grid, 0, 2) == "c"
+}
+
+test "warm indexed list scroll does not allocate per row" {
+    let f = Frame.new(30, 2)
+    let rows = TextLines.new("alpha\nbeta\ngamma\ndelta")
+    let area = f.area()
+    f.virtual_list(1, area, rows, 0)
+    f.begin()
+    f.virtual_list(1, area, rows, 1)
+    f.begin()
+    let before = std.perf.heap_allocs()
+    f.virtual_list(1, area, rows, 2)
+    assert std.perf.heap_allocs() == before
+    assert terminal.cell_text(f.screen.grid, 0, 1) == "d"
+}
+
+test "tabs and menus register only their visible choices" {
+    let f = Frame.new(32, 8)
+    let area = f.area()
+    f.tabs(1, area.rows(1), ["East", "West"], 1, 10)
+    f.menu(2, area, ["Cache", "Queue"], 0)
+    assert terminal.cell_text(f.screen.grid, 10, 0) == "["
+    assert terminal.cell_text(f.screen.grid, 0, 1) == ">"
+    let hit = f.route(terminal.Event.Mouse { col: 12, row: 0, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 })
+    assert hit.click && hit.target == 1 && hit.x / 10 == 1
+    let miss = f.route(terminal.Event.Mouse { col: 22, row: 0, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 })
+    assert !miss.click
+    let second = f.route(terminal.Event.Mouse { col: 1, row: 2, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 })
+    assert second.click && second.target == 2 && second.y == 1
+}
+
+test "modal clears covered text and isolates focus and mouse input" {
+    let f = Frame.new(40, 12)
+    f.button(1, f.area(), "Underlying")
+    f.text(Rect { x: 18, y: 6, w: 5, h: 1 }, "secret", f.theme.text)
+    let inner = f.modal(20, 6)
+    assert inner == Rect { x: 11, y: 4, w: 18, h: 4 }
+    assert terminal.cell_text(f.screen.grid, 18, 6) == " "
+    f.button(2, inner.rows(1), "Close")
+    let outside = f.route(terminal.Event.Mouse { col: 1, row: 0, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 })
+    assert !outside.click
+    assert f.route(terminal.Event.Key { code: terminal.KEY_TAB, kind: terminal.KEY_PRESS, mods: 0 }).target == 2
+}
+
+test "metric and table rows clip to narrow rectangles" {
+    let f = Frame.new(12, 6)
+    let area = f.area()
+    f.metric(area.rows(4), "Latency", "35 ms")
+    assert terminal.cell_text(f.screen.grid, 1, 2) == "3"
+    f.table_row(area.rows(1), ["ABC", "XYZ"], [1, 2], false)
+    assert terminal.cell_text(f.screen.grid, 1, 4) == "X"
+    assert terminal.cell_text(f.screen.grid, 3, 4) == " "
+    f.metric(Rect { x: 12, w: 10, h: 4 }, "hidden", "0")
+}

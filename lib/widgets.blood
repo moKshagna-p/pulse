@@ -1,0 +1,132 @@
+namespace pulse
+
+@derive(Copy)
+pub struct Theme {
+    pub text: terminal.Style = terminal.default_style()
+    pub accent: terminal.Style = terminal.style_fg(terminal.ansi(6))
+    pub active: terminal.Style = terminal.style_fg_bg(terminal.ansi(0), terminal.ansi(6))
+    pub muted: terminal.Style = terminal.style_fg(terminal.ansi(8))
+}
+
+/// Erase a region before replacing shorter text or removing a widget.
+pub fn Frame.clear_area(mut f: Frame, area: Rect) {
+    let _cleared = f.surface(area, terminal.default_style())
+}
+
+pub fn Frame.text(mut f: Frame, r: Rect, value: str, style: terminal.Style) {
+    if r.h == 0 || r.w == 0 { return }
+    if terminal.has_term_hazard(value) {
+        let _n = terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, terminal.sanitize_visible(value), style)
+    } else {
+        let _n = terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, value, style)
+    }
+}
+
+pub fn Frame.panel(mut f: Frame, r: Rect, title: str) -> Rect {
+    if r.w < 2 || r.h < 2 { return r }
+    terminal.draw_box(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), .Rounded, f.theme.muted)
+    f.text(r.inset(1, 0), title, f.theme.accent)
+    r.inset(1, 1)
+}
+
+/// Reuse a fixed panel border and title while replacing the body.
+pub fn Frame.panel_body(mut f: Frame, r: Rect, title: str, full: bool) -> Rect {
+    if full { return f.panel(r, title) }
+    let body = if r.w < 2 || r.h < 2 { r } else { r.inset(1, 1) }
+    f.clear_area(body)
+    body
+}
+
+pub fn Frame.button(mut f: Frame, id: u64, r: Rect, label: str) {
+    let active = f.register(id, r)
+    f.text(r, "[ $label ]", if active { f.theme.active } else { f.theme.accent })
+}
+
+pub fn Frame.checkbox(mut f: Frame, id: u64, r: Rect, label: str, checked: bool) {
+    let active = f.register(id, r)
+    let mark = if checked { "x" } else { " " }
+    f.text(r, "[$mark] $label", if active { f.theme.active } else { f.theme.text })
+}
+
+pub fn Input.activates(e: Input, id: u64) -> bool {
+    e.target == id && (e.click || e.key == terminal.KEY_ENTER || e.key == 32)
+}
+
+pub fn Frame.progress(mut f: Frame, r: Rect, percent: u64) {
+    if r.h == 0 { return }
+    let n = smaller(percent, 100) * r.w / 100
+    terminal.fill_rect(mut f.screen.grid, terminal.rect(r.x, r.y, n, 1), std.text.Char(9608), f.theme.accent)
+    terminal.fill_rect(mut f.screen.grid, terminal.rect(r.x + n, r.y, r.w - n, 1), std.text.Char(9617), f.theme.muted)
+}
+
+pub fn Frame.sparkline(mut f: Frame, r: Rect, samples: Vec<u64>) {
+    if r.h == 0 { return }
+    let n = smaller(samples.len(), r.w)
+    let i = 0u64
+    while i < n {
+        let level = smaller(samples[samples.len() - n + i], 100) * 7 / 100
+        f.text(Rect { x: r.x + i, w: 1, ..r }, std.text.from_scalar(9601 + level.to_u32()), f.theme.accent)
+        i += 1
+    }
+}
+
+fn Frame.visible(f: Frame, r: Rect) -> Rect {
+    let screen = f.area()
+    if !screen.contains(r.x, r.y) { return Rect {} }
+    Rect { w: smaller(r.w, screen.w - r.x), h: smaller(r.h, screen.h - r.y), ..r }
+}
+
+pub fn Frame.table_row(mut f: Frame, area: Rect, cells: Vec<str>, widths: Vec<u64>, header: bool) {
+    let line = f.visible(area)
+    let j = 0u64
+    while j < widths.len() && j < cells.len() && line.w > 0 && line.h > 0 {
+        f.text(line.cols(widths[j]), cells[j], if header { f.theme.accent } else { f.theme.text })
+        j += 1
+    }
+}
+
+pub fn Frame.table(mut f: Frame, r: Rect, data: Vec<Vec<str>>, widths: Vec<u64>) {
+    let body = f.visible(r)
+    if body.w == 0 { return }
+    let i = 0u64
+    while i < data.len() && body.h > 0 {
+        f.table_row(body.rows(1), data[i], widths, i == 0)
+        i += 1
+    }
+}
+
+pub fn Frame.list(mut f: Frame, id: u64, r: Rect, lines: Vec<str>, top: u64) {
+    f.virtual_list(id, r, lines, top)
+}
+
+pub fn Frame.virtual_list<T: Lines>(mut f: Frame, id: u64, r: Rect, lines: T, top: u64) {
+    let body = f.visible(r)
+    if body.h == 0 || body.w == 0 { return }
+    let _focus = f.register(id, body)
+    let i = top
+    let count = lines.line_count()
+    while i < count && body.h > 0 {
+        f.text(body.rows(1), lines.line_at(i), f.theme.text)
+        i += 1
+    }
+}
+
+pub fn Frame.field(mut f: Frame, id: u64, r: Rect, value: str, hint: str) {
+    let active = f.register(id, r)
+    let label = if active { "$value▏" } else if value.is_empty() { hint.clone() } else { value.clone() }
+    f.text(r, label, if active { f.theme.active } else { f.theme.text })
+}
+
+pub fn Input.edit(e: Input, id: u64, mut value: str) -> bool {
+    if e.target != id || (e.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0 { return false }
+    if e.key == terminal.KEY_BACKSPACE {
+        if value.is_empty() { return false }
+        value = value[0..value.floor_char_boundary(value.len() - 1)].clone()
+        return true
+    }
+    if e.key >= 32 && e.key != 127 && (e.key < 57344 || e.key > 63743) && e.key <= 0x10ffff && !terminal.is_term_hazard(e.key) {
+        std.text.push_scalar(mut value, e.key)
+        return true
+    }
+    false
+}

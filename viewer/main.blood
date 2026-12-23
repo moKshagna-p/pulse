@@ -1,0 +1,113 @@
+namespace viewer
+
+fn run(mut h: terminal.Host, lines: pulse.TextLines) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let v = pulse.Viewport {}
+    let out = std.bytes.Bytes.new()
+    let buf: [u8; 256] = [0u8; 256]
+    let refresh = true
+    let previous = 0u64
+    loop {
+        if refresh {
+            let size = h.size()
+            v.width = size.ws_col.to_u64()
+            v.height = size.ws_row.to_u64()
+            v.seek(v.top, lines.line_count())
+        }
+        v.draw_source(lines, previous, refresh, mut out)
+        if out.len() > 0 && !h.write(out.view_of()) { return 1 }
+        previous = v.top
+        let n = h.read(0, mut buf)
+        if n < 0 { return 1 }
+        refresh = h.last_read_was_report()
+        if !refresh {
+            let i = 0u64
+            while i < n.to_u64() {
+                if buf[i] == 113 || buf[i] == 3 { return 0 }
+                v.key(buf[i].to_u32(), lines.line_count())
+                i += 1
+            }
+        }
+    }
+}
+
+struct Logs { lines: pulse.TextLines, view: pulse.Viewport = pulse.Viewport {} }
+
+fn draw(logs: Logs, mut f: pulse.Frame) {
+    f.virtual_list(1, f.area(), logs.lines, logs.view.top)
+}
+
+fn update(mut logs: Logs, move e: pulse.Input) -> bool {
+    if e.key == 113 || e.key == terminal.KEY_ESCAPE { return false }
+    logs.view.height = e.area.h
+    logs.view.seek(logs.view.top, logs.lines.line_count())
+    logs.view.key(e.key, logs.lines.line_count())
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--help" {
+        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\nUsage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --demo | --ops | --kit\n")?
+        return 0
+    }
+    let fast = args.len() == 2 && args[0] == "--fast"
+    let mapped = args.len() == 2 && args[0] == "--mmap"
+    let tasks = args.len() == 2 && args[0] == "--tasks"
+    let find = args.len() == 2 && args[0] == "--find"
+    if args.len() != 1 && !fast && !mapped && !tasks && !find {
+        std.sys.Stdio.write_out("Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only) | pulse --tasks FILE | pulse --services | pulse --demo | pulse --kit | pulse --ops (j/k scroll, d/u page, g/G first/last, q quit)\n")?
+        return 2
+    }
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        if args.len() == 1 && args[0] == "--kit" {
+            let app = Kit {}
+            return pulse.run(mut app, kit_draw, kit_update)
+        }
+        if args.len() == 1 && args[0] == "--ops" {
+            let app = OpsView {}
+            return pulse.run(mut app, ops_draw, ops_update)
+        }
+        if args.len() == 1 && args[0] == "--services" {
+            let tick = 0u64
+            return pulse.run_full(mut tick, services_draw, services_update)
+        }
+        if tasks {
+            let names = std.sys.Fs.read_text(args[1])?.lines()
+            let done = Vec.with_capacity<bool>(names.len())
+            while done.len() < names.len() { done.push(false) }
+            let state = Tasks { names: move names, done: move done }
+            return pulse.run(mut state, tasks_draw, tasks_update)
+        }
+        if !fast && args[0] == "--demo" {
+            let demo = Demo {}
+            return pulse.run(mut demo, dashboard, change)
+        }
+        if mapped {
+            let map = std.os.mmap_ro(args[1])?
+            let log = pulse.MappedLog.new()
+            let bytes = map.view_of()
+            let code = pulse.run_full(mut log, { log, mut f => f.mapped_log(1, f.area(), log, bytes) },
+                { mut log, move e =>
+                    log.key(bytes, e.key, e.area.h)
+                    e.key != 113 && e.key != terminal.KEY_ESCAPE
+                })
+            std.ReadMap.close(move map)?
+            return code
+        }
+        let text = std.sys.Fs.read_text(args[args.len() - 1])?
+        let lines = pulse.TextLines.new(move text)
+        if find {
+            let browser = Browser { picker: pulse.Picker.new(move lines) }
+            return pulse.run_full(mut browser, browse, navigate)
+        }
+        if !fast {
+            let logs = Logs { lines: move lines }
+            return pulse.run_full(mut logs, draw, update)
+        }
+        let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+        let code = if h.is_tty() { run(mut h, lines) } else { 2u8 }
+        let status = terminal.Host.close(move h)
+        if status != 0 { return 1 }
+        code
+    }
+}

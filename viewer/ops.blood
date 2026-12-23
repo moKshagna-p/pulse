@@ -1,0 +1,66 @@
+namespace viewer
+
+struct OpsView {
+    console: ops.Console = ops.Console {}
+    overlay: bool = false
+    dirty: bool = false
+}
+
+fn ops_draw(mut view: OpsView, mut f: pulse.Frame, redraw: bool) {
+    let full = redraw || (view.overlay && (!view.console.help || view.dirty))
+    if full && !redraw { f.begin() }
+    view.overlay = view.console.help
+    if full || view.dirty || !view.overlay { ops_body(view.console, mut f, full) }
+    view.dirty = false
+    if view.overlay && f.area().w >= 64 && f.area().h >= 16 {
+        f.focus = 0
+        let dialog = f.modal(36, 7)
+        for line in ops.help_lines() {
+            f.text(dialog.rows(1), line, f.theme.text)
+        }
+    }
+}
+
+fn ops_body(s: ops.Console, mut f: pulse.Frame, full: bool) {
+    let page = f.area()
+    if page.w < 64 || page.h < 16 {
+        f.text(page, "Resize to 64x16 or larger", f.theme.accent)
+        return
+    }
+    let tabs = page.rows(1)
+    if !full { f.clear_area(tabs) }
+    f.tabs(1, tabs, s.tabs, s.tab, 16)
+    let cards = page.rows(4)
+    let width = cards.w / 3
+    for i in 0u64..3 {
+        let card = cards.cols(if i == 2 { cards.w } else { width })
+        if full { f.metric(card, ops.label(i), s.metric(i)) }
+        else {
+            let value = card.inset(1, 1)
+            let _label = value.rows(1)
+            f.clear_area(value)
+            f.text(value, s.metric(i), f.theme.accent)
+        }
+    }
+    let body = page.rows(page.h - 1)
+    let side = f.panel_body(body.cols(20), "", full)
+    f.text(side.rows(1), "Services", f.theme.accent)
+    f.menu(2, side, s.groups, s.group)
+    let table = f.panel_body(body, "", full)
+    let widths: Vec<u64> = [table.w - 24, 8, 8, 8]
+    let i = 0u64
+    while table.h > 0 {
+        f.table_row(table.rows(1), s.cells(i), widths, i == 0)
+        i += 1
+    }
+    f.text(page, s.footer(), f.theme.accent)
+}
+
+fn ops_update(mut view: OpsView, move e: pulse.Input) -> bool {
+    if !view.console.help && e.key != 63 { view.dirty = true }
+    if !view.console.help && e.click {
+        if e.target == 1 { view.console.tab = e.x / 16 }
+        if e.target == 2 { view.console.group = e.y }
+    }
+    view.console.key(e.key)
+}

@@ -1,0 +1,111 @@
+namespace pulse
+
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+}
+
+fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+pub fn Rect.contains(r: Rect, x: u64, y: u64) -> bool {
+    x >= r.x && y >= r.y && x - r.x < r.w && y - r.y < r.h
+}
+
+// Each split consumes only the space still available in its parent.
+pub fn Rect.rows(mut r: Rect, count: u64) -> Rect {
+    let n = smaller(count, r.h)
+    let part = Rect { h: n, ..r }
+    r.y += n
+    r.h -= n
+    part
+}
+
+pub fn Rect.cols(mut r: Rect, count: u64) -> Rect {
+    let n = smaller(count, r.w)
+    let part = Rect { w: n, ..r }
+    r.x += n
+    r.w -= n
+    part
+}
+
+pub fn Rect.inset(r: Rect, x: u64, y: u64) -> Rect {
+    let inner = r
+    let _left = inner.cols(x)
+    let _top = inner.rows(y)
+    inner.w -= smaller(x, inner.w)
+    inner.h -= smaller(y, inner.h)
+    inner
+}
+
+pub fn Rect.center(r: Rect, width: u64, height: u64) -> Rect {
+    let w = smaller(width, r.w)
+    let h = smaller(height, r.h)
+    Rect { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h }
+}
+
+test "nested splits saturate without overlapping" {
+    let r = Rect { w: 21, h: 4 }
+    let header = r.rows(1)
+    let left = r.cols(r.w / 3)
+    assert left == Rect { y: 1, w: 7, h: 3 }
+    assert !header.contains(left.x, left.y)
+    assert r.cols(100).w == 14
+    assert r.w == 0
+    assert header.inset(1, 1).h == 0
+}
+
+@derive(Copy)
+pub enum Axis { Horizontal, Vertical }
+
+@derive(Copy)
+pub enum Size { Fixed { cells: u16 }, Flex { weight: u16 } }
+
+// Fixed tracks take priority. Redistribute rounding remainders across later tracks.
+pub fn Rect.split(r: Rect, axis: Axis, tracks: Vec<Size>, gap: u16) -> Vec<Rect> {
+    let parts = Vec.with_capacity<Rect>(tracks.len())
+    if tracks.is_empty() { return parts }
+    let horizontal = axis is Axis.Horizontal
+    let free = if horizontal { r.w } else { r.h }
+    let space = gap.to_u64()
+    free -= smaller(free, (tracks.len() - 1) * space)
+    let weight_sum = 0u64
+    for track in tracks {
+        match track {
+            Size.Fixed { cells } => free -= smaller(free, cells.to_u64()),
+            Size.Flex { weight } => weight_sum += weight.to_u64()
+        }
+    }
+    let body = r
+    for track in tracks {
+        let n = match track {
+            Size.Fixed { cells } => cells.to_u64(),
+            Size.Flex { weight } => {
+                let size = if weight_sum == 0 { 0u64 } else { free * weight.to_u64() / weight_sum }
+                free -= size
+                weight_sum -= weight.to_u64()
+                size
+            }
+        }
+        if horizontal {
+            parts.push(body.cols(n))
+            let _gap = body.cols(space)
+        } else {
+            parts.push(body.rows(n))
+            let _gap = body.rows(space)
+        }
+    }
+    parts
+}
+
+test "weighted tracks reserve fixed cells and gaps on both axes" {
+    let r = Rect { w: 21, h: 1 }
+    let tracks: Vec<Size> = [.Fixed { cells: 4 }, .Flex { weight: 1 }, .Flex { weight: 2 }]
+    let parts = r.split(.Horizontal, tracks, 1)
+    assert parts[0].w == 4 && parts[1].w == 5 && parts[2].w == 10
+    assert parts[2].x == 11
+    let small = r.split(.Vertical, tracks, 1)
+    assert small[0].h == 1 && small[1].h == 0 && small[2].h == 0
+}

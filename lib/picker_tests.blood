@@ -1,0 +1,48 @@
+namespace pulse
+
+test "picker narrows, restores and accepts the original duplicate index" {
+    let names: Vec<str> = ["aaa", "ab", "ba", "ab"]
+    let p = Picker.new(move names)
+    let r = Rect { w: 20, h: 3 }
+    let e = Input { target: 1, key: 97 }
+    let _a = p.update(1, r, e)
+    e.key = 98
+    let _b = p.update(1, r, e)
+    assert p.count() == 2
+    e.key = terminal.KEY_DOWN
+    let _next = p.update(1, r, e)
+    e.key = terminal.KEY_ENTER
+    assert p.update(1, r, e) == .Some(3u64)
+    e.key = 122
+    let _none = p.update(1, r, e)
+    assert p.selected() == .None
+    e.key = terminal.KEY_BACKSPACE
+    let _restore = p.update(1, r, e)
+    assert p.count() == 2
+    let _widen = p.update(1, r, e)
+    assert p.count() == 4
+}
+
+test "picker handles focus, Unicode, click, page, and resize" {
+    let p = Picker.new(TextLines.new("one\ntwo\nthree\n東京\nfive"))
+    let f = Frame.new(16, 3)
+    let area = f.area()
+    f.picker(7, area, p)
+    let _click = p.update(7, area, f.route(terminal.Event.Mouse { col: 2, row: 2, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 }))
+    assert p.selected() == .Some(1u64)
+    let _page = p.update(7, area, Input { target: 7, key: terminal.KEY_PAGE_DOWN })
+    assert p.selected() == .Some(3u64)
+    let _resize = p.update(7, Rect { w: 10, h: 2 }, Input { resize: true })
+    f.begin()
+    f.picker(7, area, p)
+    assert terminal.cell_text(f.screen.grid, 2, 1) == "東"
+    let _ignore = p.update(7, area, Input { target: 3, key: 97 })
+    assert p.count() == 5
+    let _filter = p.update(7, area, Input { target: 7, key: 26481 })
+    assert p.count() == 1 && p.selected() == .Some(3u64)
+}
+
+test "empty picker cannot accept" {
+    let p = Picker.new(TextLines.new(""))
+    assert p.update(1, Rect {}, Input { target: 1, key: terminal.KEY_ENTER }) == .None
+}

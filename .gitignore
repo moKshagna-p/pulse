@@ -1,0 +1,17 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/pulse
+
+/bench/rat/target/
+/bench/tea/tea
+/bench/official/official
+
+.DS_Store
+.ruff_cache/
+__pycache__/

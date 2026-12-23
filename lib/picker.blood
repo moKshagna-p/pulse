@@ -1,0 +1,99 @@
+namespace pulse
+
+/// Owns a stable data source. Only filtered results need a row index.
+pub struct Picker<T: Lines> {
+    priv source: T
+    priv query: str = ""
+    priv matches: Vec<u64> = []
+    priv cursor: u64 = 0
+    priv top: u64 = 0
+}
+
+pub fn Picker.new<T: Lines>(move source: T) -> Picker<T> {
+    Picker<T> { source: move source }
+}
+
+pub fn Picker.source<T: Lines>(p: Picker<T>) -> view T { p.source }
+
+pub fn Picker.count<T: Lines>(p: Picker<T>) -> u64 {
+    if p.query.is_empty() { p.source.line_count() } else { p.matches.len() }
+}
+
+fn Picker.original<T: Lines>(p: Picker<T>, i: u64) -> u64 {
+    if p.query.is_empty() { i } else { p.matches[i] }
+}
+
+/// Returns the original row index, even if two labels are identical.
+pub fn Picker.selected<T: Lines>(p: Picker<T>) -> Option<u64> {
+    if p.count() == 0 { .None } else { .Some(p.original(p.cursor)) }
+}
+
+pub fn Picker.select<T: Lines>(mut p: Picker<T>, index: u64, height: u64) {
+    let count = p.count()
+    p.cursor = if count == 0 { 0u64 } else { smaller(index, count - 1) }
+    let h = if height > 1 { height - 1 } else { 1u64 }
+    p.top = smaller(p.top, p.cursor)
+    if p.cursor - p.top >= h { p.top = p.cursor + 1 - h }
+    if count <= h { p.top = 0 } else { p.top = smaller(p.top, count - h) }
+}
+
+// An appended character can only remove matches. Compact their indices in place.
+fn Picker.filter<T: Lines>(mut p: Picker<T>, narrow: bool) {
+    p.cursor = 0
+    p.top = 0
+    if p.query.is_empty() { p.matches.clear(); return }
+    if !narrow { p.matches.clear() }
+    let n = if narrow { p.matches.len() } else { p.source.line_count() }
+    let kept = 0u64
+    for i in 0u64..n {
+        let row = if narrow { p.matches[i] } else { i }
+        if p.source.line_at(row).contains(p.query) {
+            if narrow { p.matches[kept] = row } else { p.matches.push(row) }
+            kept += 1
+        }
+    }
+    p.matches.truncate(kept)
+}
+
+/// Pass the same rectangle used for drawing. Enter accepts the current result.
+pub fn Picker.update<T: Lines>(mut p: Picker<T>, id: u64, area: Rect, e: Input) -> Option<u64> {
+    if e.resize { p.select(p.cursor, area.h); return .None }
+    if e.target != id { return .None }
+    let page = if area.h > 1 { area.h - 1 } else { 1u64 }
+    if e.key == terminal.KEY_ENTER { return p.selected() }
+    if e.click {
+        if e.y > 0 && e.y <= page && p.top + e.y - 1 < p.count() {
+            p.select(p.top + e.y - 1, area.h)
+        }
+    } else if e.key == terminal.KEY_HOME { p.select(0, area.h) }
+    else if e.key == terminal.KEY_END { p.select(p.count(), area.h) }
+    else if e.key == terminal.KEY_UP || e.key == terminal.KEY_PAGE_UP {
+        let step = if e.key == terminal.KEY_UP { 1u64 } else { page }
+        p.select(p.cursor - smaller(p.cursor, step), area.h)
+    } else if e.key == terminal.KEY_DOWN || e.key == terminal.KEY_PAGE_DOWN {
+        p.select(p.cursor + if e.key == terminal.KEY_DOWN { 1u64 } else { page }, area.h)
+    } else {
+        let had_query = !p.query.is_empty()
+        if e.edit(id, mut p.query) { p.filter(had_query && e.key != terminal.KEY_BACKSPACE) }
+    }
+    .None
+}
+
+pub fn Frame.picker<T: Lines>(mut f: Frame, id: u64, area: Rect, p: Picker<T>) {
+    let body = f.visible(area)
+    if body.h == 0 || body.w == 0 { return }
+    let active = f.register(id, body)
+    let header = body.rows(1)
+    f.text(header.cols(2), "> ", f.theme.accent)
+    f.text(header, if p.query.is_empty() { "Type to filter" } else { p.query }, f.theme.text)
+    let count = p.count()
+    if count == 0 { f.text(body, "No matches", f.theme.muted); return }
+    let i = p.top
+    while body.h > 0 && i < count {
+        let row = body.rows(1)
+        let selected = i == p.cursor
+        f.text(row.cols(2), if selected { ">>" } else { "  " }, f.theme.accent)
+        f.text(row, p.source.line_at(p.original(i)), if selected && active { f.theme.active } else { f.theme.text })
+        i += 1
+    }
+}

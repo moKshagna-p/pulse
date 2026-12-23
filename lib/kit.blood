@@ -1,0 +1,166 @@
+// Adapted from anomalyco/blood 2d107f13 pkg/tui/kit/{feedback,chrome,dialog}.blood. Copyright (c) 2026 Anomaly. See LICENSE-Blood.
+/// Compact feedback widgets for `pkg/tui`: inline `toast` notifications and `spinner_glyph`.
+namespace pulse
+
+/// Semantic severity for compact inline `toast` notifications.
+@derive(std.Eq, std.Show, Copy)
+pub enum ToastKind {
+    Info,
+    Ok,
+    Warn,
+    Danger,
+}
+
+/// Glyph set for `spinner_glyph`.
+@derive(std.Eq, std.Show, Copy)
+pub enum SpinnerStyle {
+    Braille,
+    Ascii,
+}
+
+priv const ASCII_SPINNER: [str; 4] = ["|", "/", "-", "\\"]
+priv const BRAILLE_SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// Returns the spinner frame glyph for `frame`: 10 Braille or 4 ASCII frames.
+pub fn spinner_glyph(frame: u64, style: SpinnerStyle = SpinnerStyle.Braille) -> str {
+    match style {
+        SpinnerStyle.Ascii => ASCII_SPINNER[frame % 4].clone(),
+        SpinnerStyle.Braille => BRAILLE_SPINNER[frame % 10].clone(),
+    }
+}
+
+
+
+/// One keybinding hint rendered by `key_hints`.
+pub struct KeyHint {
+    key: str,
+    label: str,
+}
+
+/// One display-only tab entry rendered by `tabs`.
+pub struct TabItem {
+    label: str,
+}
+
+fn Frame.ink(f: Frame, role: ui.tokens.Ink, bg: ui.tokens.Tone, bold: bool) -> terminal.Style {
+    let pen = terminal.ink_pen(f.screen.look, role, 0)
+    let attr = if bold { terminal.attr_with(pen.attr, terminal.ATTR_BOLD) } else { pen.attr }
+    terminal.style_full(pen.fg, terminal.tone_color(f.screen.look, bg), attr)
+}
+
+fn Frame.surface(mut f: Frame, area: Rect, style: terminal.Style) -> Rect {
+    let r = f.visible(area)
+    terminal.clear_rect(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), style)
+    r
+}
+
+/// Append a styled span to a line, advancing by the actual terminal cell width.
+pub fn Frame.span(mut f: Frame, mut line: Rect, text: str, style: terminal.Style) {
+    line = f.visible(line)
+    if line.w == 0 || line.h == 0 { return }
+    if terminal.has_term_hazard(text) {
+        let clean = terminal.sanitize_visible(text)
+        let end = terminal.put_str_clipped(mut f.screen.grid, line.x, line.y, line.w, clean, style)
+        let _used = line.cols(end - line.x)
+    } else {
+        let end = terminal.put_str_clipped(mut f.screen.grid, line.x, line.y, line.w, text, style)
+        let _used = line.cols(end - line.x)
+    }
+}
+
+pub fn Frame.toast(mut f: Frame, area: Rect, kind: ToastKind, message: str) {
+    let role = match kind {
+        .Info => ui.tokens.Ink.Link, .Ok => ui.tokens.Ink.Ok,
+        .Warn => ui.tokens.Ink.Warn, .Danger => ui.tokens.Ink.Danger
+    }
+    let ink = f.ink(role, .Raised, true)
+    let r = f.visible(area)
+    let line = f.surface(r.rows(1), ink)
+    f.text(line.inset(1, 0), message, ink)
+}
+
+pub fn Frame.status_bar(mut f: Frame, area: Rect, left: str, right: str) {
+    let r = f.visible(area)
+    let line = f.surface(r.rows(1), f.ink(.Text, .Raised, false)).inset(1, 0)
+    let width = smaller(line.w, ui.tokens.str_width_with(right, f.screen.grid.width_method))
+    let start = line.cols(line.w - width)
+    f.text(start.cols(if start.w > 0 { start.w - 1 } else { 0u64 }), left, f.ink(.Text, .Raised, true))
+    f.text(line, right, f.ink(.Quiet, .Raised, false))
+}
+
+pub fn Frame.key_hints(mut f: Frame, area: Rect, hints: Vec<KeyHint>) {
+    let line = f.visible(area).inset(1, 0)
+    for hint in hints {
+        if line.w == 0 { break }
+        f.span(mut line, hint.key, f.ink(.Accent, .Base, true))
+        let _space = line.cols(1)
+        f.span(mut line, hint.label, f.ink(.Quiet, .Base, false))
+        let _gap = line.cols(2)
+    }
+}
+
+pub fn Frame.tab_strip(mut f: Frame, area: Rect, items: Vec<TabItem>, active: u64) {
+    let r = f.visible(area)
+    let line = f.surface(r.rows(1), f.ink(.Quiet, .Sunken, false)).inset(1, 0)
+    for i in 0u64..items.len() {
+        if line.w == 0 { break }
+        if i == active {
+            let style = f.ink(.Accent, .Selected, true)
+            style.attr = terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE)
+            f.span(mut line, " ", style)
+            f.span(mut line, items[i].label, style)
+            f.span(mut line, " ", style)
+        } else { f.span(mut line, items[i].label, f.ink(.Quiet, .Sunken, false)) }
+        let _gap = line.cols(1)
+    }
+}
+
+pub fn Frame.card(mut f: Frame, area: Rect) -> Rect {
+    let raised = f.ink(.Text, .Raised, false)
+    let r = f.surface(area, raised)
+    if r.w < 2 || r.h < 2 { return r }
+    terminal.draw_box(mut f.screen.grid, terminal.rect(r.x,r.y,r.w,r.h), .Rounded, f.ink(.Faint,.Raised,false))
+    r.inset(2, 1)
+}
+
+pub fn Frame.titled_panel(mut f: Frame, area: Rect, title: str) -> Rect {
+    let body = f.surface(area, f.ink(.Text, .Base, false)).inset(1, 0)
+    if !title.is_empty() {
+        f.text(body.rows(1), title, f.ink(.Title, .Base, true))
+        let _gap = body.rows(1)
+        let rule = body.rows(1)
+        if rule.h > 0 { terminal.hline(mut f.screen.grid, rule.x, rule.y, rule.w, .Single, f.ink(.Faint, .Base, false)) }
+    }
+    body
+}
+
+pub fn Frame.confirm_bounds(f: Frame) -> Rect { f.area().center(44, 11) }
+
+/// Use distinct nonzero IDs. Input.activates handles click, Enter and space.
+pub fn Frame.confirm_dialog(mut f: Frame, title: str, prompt: str, cancel: u64, ok: u64) {
+    let bounds = f.confirm_bounds()
+    let body = f.modal(bounds.w, bounds.h).inset(1, 1)
+    if body.h < 2 || body.w < 2 { return }
+    if body.h >= 6 {
+        f.text(body.rows(1), title, f.ink(.Title, .Base, true))
+        let _gap = body.rows(1)
+        let rule = body.rows(1)
+        terminal.hline(mut f.screen.grid, rule.x, rule.y, rule.w, .Single, f.theme.muted)
+        let _below = body.rows(1)
+    }
+    let message = body.rows(body.h - 1)
+    let at = 0u64
+    while message.h > 0 && at < prompt.len() {
+        let br = ui.tokens.wrap_break(prompt, at, prompt.len(), message.w)
+        f.text(message.rows(1), prompt[at..br.end], f.theme.text)
+        if br.next <= at { break }
+        at = br.next
+    }
+    let _pad = body.cols(if body.w > 14 { body.w - 14 } else { 0u64 })
+    let left = body.cols(smaller(8, body.w / 2 + 1))
+    if body.w > 4 { let _gap = body.cols(body.w - 4) }
+    let active = f.register(cancel, left)
+    f.text(left, " Cancel ", if active { f.theme.active } else { f.theme.accent })
+    let accept = f.register(ok, body)
+    f.text(body, " OK ", if accept { f.theme.active } else { f.theme.accent })
+}

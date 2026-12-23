@@ -1,0 +1,83 @@
+namespace pulse
+
+test "editor routes input by focus and undoes grapheme deletion" {
+    let input = TextInputState.single_line()
+    let f = Frame.new(12, 2)
+    let area = f.area()
+    assert input.insert("東é")
+    assert input.update(7, area, Input { target: 8, key: terminal.KEY_BACKSPACE }) == .None
+    assert input.update(7, area, Input { target: 7, key: terminal.KEY_BACKSPACE }) == .Changed
+    assert input.text() == "東"
+    assert input.update(7, area, Input { target: 7, key: 'z', mods: terminal.MOD_CTRL }) == .Changed
+    assert input.text() == "東é"
+    f.text_input(7, area, input, "Search")
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "東"
+    assert f.focus == 7
+}
+
+test "variable height list follows changed row boundaries" {
+    let l = VList.new(4)
+    assert l.push(3)
+    assert l.push(2)
+    assert l.push(4)
+    l.scroll_to(2, 3)
+    let r = l.visible_range(3, 0)
+    assert r.first == 0 && r.end == 2
+    assert l.set_height(0, 5)
+    assert l.top(2) == 7 && l.total_rows() == 11
+    l.scroll_to(99, 3)
+    assert l.visible_range(3, 0).first == 2
+}
+
+test "command shortcuts ignore release and fuzzy scoring rejects missing letters" {
+    let c = chord('k', terminal.MOD_CTRL)
+    assert matches_chord(c, terminal.Event.Key { code: 'K', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    assert !matches_chord(c, terminal.Event.Key { code: 'K', mods: terminal.MOD_CTRL, kind: terminal.KEY_RELEASE })
+    assert fuzzy_score("abc", "A_B_C") is .Some(_)
+    assert fuzzy_score("xyz", "A_B_C") is .None
+}
+
+test "spans advance by cells and confirmation owns focus" {
+    let f = Frame.new(60, 15)
+    let line = f.area()
+    f.span(mut line, "東", f.theme.text)
+    assert line.x == 2
+    f.button(3, line, "Behind")
+    f.confirm_dialog("Reset", "Confirm?", 1, 2)
+    assert f.focus == 1
+    let tab = terminal.Event.Key { code: terminal.KEY_TAB, mods: 0, kind: terminal.KEY_PRESS }
+    assert f.route(tab).target == 2
+    assert f.route(tab).target == 1
+}
+
+test "table fill columns share remaining cells after gaps" {
+    let cols: Vec<TableCol> = [.{ title: "A", width: .fixed(4) }, .{ title: "B", width: .Fill }, .{ title: "C", width: .Fill }]
+    let sizes = table_widths(cols, 15, 1)
+    assert sizes[0] == 4 && sizes[1] == 4 && sizes[2] == 5
+}
+
+test "incremental pass retains painted cells but discards stale hit targets and clips" {
+    let f = Frame.new(20, 4)
+    f.button(1, f.area(), "Old")
+    terminal.push_clip(mut f.screen.grid, terminal.rect(0, 0, 2, 1))
+    f.begin_incremental()
+    f.text(Rect { x: 9, w: 1, h: 1 }, "X", f.theme.text)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "["
+    assert terminal.cell_text(f.screen.grid, 9, 0) == "X"
+    let hit = f.route(terminal.Event.Mouse { col: 1, row: 0, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 })
+    assert !hit.click
+    f.begin()
+    assert terminal.cell_text(f.screen.grid, 9, 0) == " "
+}
+
+test "retained panel clears old text without damaging its border or title" {
+    let f = Frame.new(18, 5)
+    let body = f.panel_body(f.area(), "Jobs", true)
+    f.text(body, "Very long", f.theme.text)
+    f.begin_incremental()
+    let updated = f.panel_body(f.area(), "Jobs", false)
+    f.text(updated, "OK", f.theme.text)
+    assert terminal.cell_text(f.screen.grid, 1, 0) == "J"
+    assert terminal.cell_text(f.screen.grid, 0, 1) == "│"
+    assert terminal.cell_text(f.screen.grid, 3, 1) == " "
+}

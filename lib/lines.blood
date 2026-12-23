@@ -1,0 +1,70 @@
+namespace pulse
+
+/// Random-access text. Renderers request only visible indices below line_count.
+pub trait Lines {
+    fn line_count(rows: Self) -> u64
+    fn line_at(rows: Self, index: u64) -> view str
+}
+
+impl Lines for Vec<str> {
+    fn line_count(rows: Vec<str>) -> u64 { rows.len() }
+    fn line_at(rows: Vec<str>, index: u64) -> view str { rows[index] }
+}
+
+/// Keep one UTF-8 buffer and a single byte offset per row, including a final sentinel.
+pub struct TextLines {
+    priv text: str
+    priv offsets: Vec<u64>
+}
+
+pub fn TextLines.new(move text: str) -> TextLines {
+    let offsets = Vec.with_capacity<u64>(std.bytes.count_byte(text, 10) + 2)
+    let at = 0u64
+    offsets.push(0)
+    while at < text.len() {
+        let _end = std.bytes.next_line(text, mut at)
+        offsets.push(at)
+    }
+    TextLines { text: move text, offsets: move offsets }
+}
+
+impl Lines for TextLines {
+    fn line_count(rows: TextLines) -> u64 { rows.offsets.len() - 1 }
+    fn line_at(rows: TextLines, index: u64) -> view str {
+        let start = rows.offsets[index]
+        let end = rows.offsets[index + 1]
+        if end > start && rows.text.byte(end - 1) == 10 { end -= 1 }
+        if end > start && rows.text.byte(end - 1) == 13 { end -= 1 }
+        rows.text[start..end]
+    }
+}
+
+test "indexed rows match standard lines including empty and Unicode rows" {
+    let cases: Vec<str> = ["", "\n", "\r\n", "a\n\nb\r", "東京\r\n💡\n", "last"]
+    for text in cases {
+        let expected = text.lines()
+        let rows = TextLines.new(text.clone())
+        assert rows.line_count() == expected.len()
+        let i = 0u64
+        while i < expected.len() {
+            assert rows.line_at(i) == expected[i]
+            i += 1
+        }
+    }
+}
+
+test "owned and indexed renderers agree at the last page" {
+    let text = "first\nsecond\nthird\n"
+    let owned = text.lines()
+    let rows = TextLines.new(move text)
+    let v = Viewport { width: 8, height: 2, top: 1 }
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    v.draw(owned, 0, false, mut a)
+    v.draw_source(rows, 0, false, mut b)
+    assert a.to_str()? == b.to_str()?
+    let f = Frame.new(8, 2)
+    f.virtual_list(1, f.area(), rows, 1)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == "s"
+    assert terminal.cell_text(f.screen.grid, 0, 1) == "t"
+}

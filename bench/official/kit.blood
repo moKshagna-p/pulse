@@ -1,0 +1,72 @@
+namespace official
+
+struct Kit {
+    tabs: Vec<tui.kit.TabItem> = [.{ label: "Jobs" }, .{ label: "Archive" }]
+    hints: Vec<tui.kit.KeyHint> = [.{ key: "j/k", label: "move" }, .{ key: "s", label: "sort" }, .{ key: "t", label: "tab" }, .{ key: "n", label: "refresh" }, .{ key: "r", label: "reset" }, .{ key: "q", label: "quit" }]
+    cols: Vec<tui.kit.TableCol> = [.{ title: "Job", width: .Fixed { cells: 18 } }, .{ title: "Time", width: .Fixed { cells: 12 } }, .{ title: "State", width: .Fixed { cells: 12 } }]
+    table: tui.kit.TableState = tui.kit.TableState.new()
+    tab: u64 = 0
+    tick: u64 = 0
+    height: u64 = 0
+    confirm: bool = false
+}
+
+fn kit_draw(mut s: Kit, mut v: tui.View<u8>) {
+    let h = v.height()
+    if v.width() < 60 || h < 12 { v.text("Resize to 60x12"); return }
+    s.height = h.to_u64() - 7
+    s.table.clamp(1000, s.height)
+    v.col(.fill()) { v =>
+        tui.kit.tabs(mut v, "tabs", s.tabs, s.tab)
+        let glyph = tui.kit.spinner_glyph(s.tick)
+        tui.kit.toast(mut v, "toast", .Info, "$glyph  Sample ${s.tick}")
+        tui.kit.card(mut v, "jobs", tui.Box { width: .Fill, height: .Fill }) { v =>
+            tui.kit.table_header(mut v, "header", s.cols, s.table, 1)
+            let (first, end) = s.table.visible_bounds(1000, s.height)
+            for i in first..end {
+                let idx = if s.table.sort is .Some(sort) && sort.desc { 999 - i } else { i }
+                let status = if s.tab == 1 { "Archived" } else if idx % 3 == 0 { "Ready" } else { "Running" }
+                tui.kit.table_row(mut v, i, i == s.table.selected, 1) { v =>
+                    tui.kit.table_cell(mut v, "job-$idx", s.cols[0], v.theme().text.foreground, 0)
+                    tui.kit.table_cell(mut v, "${idx + s.tick} ms", s.cols[1], v.theme().text.foreground, 0)
+                    tui.kit.table_cell(mut v, status, s.cols[2], v.theme().text.foreground, 0)
+                }
+            }
+        }
+        tui.kit.key_hints(mut v, "keys", s.hints)
+        tui.kit.status_bar(mut v, "status", "Row ${s.table.selected + 1} / 1000", "Local")
+        if s.confirm { tui.kit.confirm_dialog(mut v, "reset", "Reset", "Reset this view?", 1u8, 2u8) }
+    }
+}
+
+fn kit_event(mut s: Kit, ev: terminal.Event, _bytes: [u8]) -> tui.Action {
+    if ev is terminal.Event.Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        if code == 113 { return .Quit }
+        if code == 114 { s.confirm = !s.confirm }
+        else if s.confirm { if code == terminal.KEY_ESCAPE { s.confirm = false } }
+        else if code == 116 { s.tab = 1 - s.tab }
+        else if code == 110 { s.tick += 1 }
+        else if code == 115 { let _changed = s.table.toggle_sort(s.cols, 1) }
+        else { let _changed = s.table.handle_key(ev, 1000, s.height) }
+        return .Redraw
+    }
+    .None
+}
+
+fn kit_on(mut s: Kit, move msg: u8) -> tui.Action {
+    if msg == 1 { s = Kit {} } else { s.confirm = false }
+    .Redraw
+}
+
+fn kit_run() -> u8 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let s = Kit {}
+    let cfg = tui.RunConfig { probes: false, kitty: false }
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+    let rt = tui.Runtime.new<u8>(80, 24, .Dark, caps, cfg)
+    let wake = terminal.WakeChannel.open()
+    let rx = std.sync.Channel.new<u8>(8)
+    let status = tui.run(mut rt, mut s, cfg, wake, rx, kit_draw, kit_on, kit_event)
+    let _ = std.sync.Channel.into_vec(move rx)
+    terminal.WakeChannel.close(move wake)
+    if status == 0 { 0u8 } else { 1u8 }
+}

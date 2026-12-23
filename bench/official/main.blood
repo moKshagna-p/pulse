@@ -1,0 +1,103 @@
+namespace official
+
+// Share only the indexed log storage and navigation with the Pulse viewer.
+// All layout, input routing, rendering and terminal I/O go through tui.run.
+struct State {
+    console: ops.Console = ops.Console {}
+    complex: bool = false
+    logs: pulse.TextLines
+    view: pulse.Viewport = pulse.Viewport {}
+    tasks: Vec<str> = []
+    done: Vec<bool> = []
+    selected: u64 = 0
+    services: bool = false
+    tick: u64 = 0
+}
+
+fn draw(mut s: State, mut v: tui.View<u8>) {
+    if s.complex { ops_draw(s.console, mut v); return }
+    let height = v.height().to_u64()
+    s.view.height = height
+    v.col(.fill()) { v =>
+        if s.services {
+            let tick = s.tick
+            v.text_untrusted("Service snapshot $tick | n refresh | q quit (simulated)", foreground: tui.Color.ansi(6))
+            let i = 0u64
+            while i < 23 && i + 1 < height {
+                let cpu = (tick * 7 + i * 13) % 101
+                let ms = (tick * 17 + i * 31) % 500
+                let status = if ms >= 400 { "SLOW" } else { "OK" }
+                v.text_untrusted("api-$i  CPU $cpu%  p95 ${ms}ms  $status")
+                i += 1
+            }
+        } else if !s.tasks.is_empty() {
+            v.text_untrusted("Tasks | j/k move | x toggle | q quit (session only)", foreground: tui.Color.ansi(6))
+            let i = s.view.top
+            while i < s.tasks.len() && i - s.view.top + 1 < height {
+                let cursor = if i == s.selected { ">" } else { " " }
+                let mark = if s.done[i] { "x" } else { " " }
+                v.text_untrusted("$cursor [$mark] ${s.tasks[i]}")
+                i += 1
+            }
+        } else {
+            let i = s.view.top
+            while i < s.logs.line_count() && i - s.view.top < height {
+                v.text_untrusted(s.logs.line_at(i))
+                i += 1
+            }
+        }
+    }
+}
+
+fn event(mut s: State, ev: terminal.Event, _bytes: [u8]) -> tui.Action {
+    if ev is terminal.Event.Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        if s.complex { return if s.console.key(code) { tui.Action.Redraw } else { tui.Action.Quit } }
+        if code == 113 { return .Quit }
+        if s.services {
+            if code == 110 { s.tick += 1 }
+        } else if !s.tasks.is_empty() {
+            if code == 106 && s.selected + 1 < s.tasks.len() { s.selected += 1 }
+            if code == 107 && s.selected > 0 { s.selected -= 1 }
+            if code == 120 { s.done[s.selected] = !s.done[s.selected] }
+            if s.selected < s.view.top { s.view.top = s.selected }
+            if s.view.height > 1 && s.selected >= s.view.top + s.view.height - 1 {
+                s.view.top = s.selected + 2 - s.view.height
+            }
+        } else {
+            s.view.seek(s.view.top, s.logs.line_count())
+            s.view.key(code, s.logs.line_count())
+        }
+        return .Redraw
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 1 && !(args.len() == 2 && args[0] == "--tasks") { return 2 }
+    if args[0] == "--kit" {
+        provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+            return kit_run()
+        }
+    }
+    let services = args[0] == "--services"
+    let complex = args[0] == "--ops"
+    let text = if complex || services || args.len() == 2 { "" } else { std.sys.Fs.read_text(args[0])? }
+    let s = State { logs: pulse.TextLines.new(move text), services, complex }
+    if args.len() == 2 {
+        s.tasks = std.sys.Fs.read_text(args[1])?.lines()
+        s.done = Vec.with_capacity<bool>(s.tasks.len())
+        while s.done.len() < s.tasks.len() { s.done.push(false) }
+    }
+    provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+        let cfg = tui.RunConfig { probes: false, kitty: false }
+        let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+        let rt = tui.Runtime.new<u8>(80, 24, .Dark, caps, cfg)
+        let wake = terminal.WakeChannel.open()
+        let rx = std.sync.Channel.new<u8>(8)
+        let status = tui.run(mut rt, mut s, cfg, wake, rx, draw, { mut _s, move _msg => .None }, event)
+        let _ = std.sync.Channel.into_vec(move rx)
+        terminal.WakeChannel.close(move wake)
+        if status == 0 { 0u8 } else { 1u8 }
+    }
+}

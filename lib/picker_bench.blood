@@ -1,0 +1,45 @@
+namespace pulse
+
+// Match Ratatui's list sizes and 200x50 buffer. Measure the warmed widget only.
+fn picker_render(mut b: std.perf.Bencher, count: u64) -> u64 {
+    let names = Vec.with_capacity<str>(count)
+    for i in 0u64..count {
+        names.push("gateway request $i completed successfully after retrying the upstream connection")
+    }
+    let p = Picker.new(move names)
+    let f = Frame.new(200, 50)
+    let area = f.area()
+    p.select(count / 2, area.h)
+    f.picker(1, area, p)
+    let sum = 0u64
+    while b.step() {
+        f.begin()
+        f.picker(1, area, p)
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 0, 49).a)
+    }
+    sum
+}
+
+pub fn bench_picker_64(mut b: std.perf.Bencher) -> u64 { picker_render(mut b, 64) }
+pub fn bench_picker_2048(mut b: std.perf.Bencher) -> u64 { picker_render(mut b, 2048) }
+pub fn bench_picker_16384(mut b: std.perf.Bencher) -> u64 { picker_render(mut b, 16384) }
+
+// Measure search work separately from drawing. Each iteration starts unfiltered.
+pub fn bench_picker_filter_100k(mut b: std.perf.Bencher) -> u64 {
+    let names = Vec.with_capacity<str>(100000)
+    for i in 0u64..100000 {
+        let status = if i % 10 == 0 { "ERROR" } else { "OK" }
+        names.push("gateway request $i $status")
+    }
+    let p = Picker.new(move names)
+    let area = Rect { w: 200, h: 50 }
+    let sum = 0u64
+    while b.step() {
+        let _first = p.update(1, area, Input { target: 1, key: 69 })
+        let _second = p.update(1, area, Input { target: 1, key: 82 })
+        sum = sum.wrapping_add(p.count())
+        let _back = p.update(1, area, Input { target: 1, key: terminal.KEY_BACKSPACE })
+        let _clear = p.update(1, area, Input { target: 1, key: terminal.KEY_BACKSPACE })
+    }
+    sum
+}

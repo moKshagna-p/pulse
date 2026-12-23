@@ -1,0 +1,111 @@
+namespace viewer
+
+@derive(Copy)
+struct Painted {
+    table: pulse.TableState = pulse.TableState.new()
+    tick: u64 = 0
+    tab: u64 = 0
+    confirm: bool = false
+}
+
+struct Kit {
+    previous: Painted = Painted {}
+    tabs: Vec<pulse.TabItem> = [.{ label: "Jobs" }, .{ label: "Archive" }]
+    hints: Vec<pulse.KeyHint> = [.{ key: "j/k", label: "move" }, .{ key: "s", label: "sort" }, .{ key: "t", label: "tab" }, .{ key: "n", label: "refresh" }, .{ key: "r", label: "reset" }, .{ key: "q", label: "quit" }]
+    cols: Vec<pulse.TableCol> = [.{ title: "Job", width: .Fixed { cells: 18 } }, .{ title: "Time", width: .Fixed { cells: 12 } }, .{ title: "State", width: .Fixed { cells: 12 } }]
+    table: pulse.TableState = pulse.TableState.new()
+    tab: u64 = 0
+    tick: u64 = 0
+    confirm: bool = false
+}
+
+fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
+    let old = s.previous
+    s.previous = Painted { table: s.table, tick: s.tick, tab: s.tab, confirm: s.confirm }
+    if !s.confirm { f.focus = 0 }
+    let page = f.area()
+    if page.w < 60 || page.h < 12 { f.text(page, "Resize to 60x12", f.theme.text); return }
+    let tabs = page.rows(1)
+    let toast = page.rows(1)
+    let area = page.rows(page.h - 2)
+    let card = area.inset(2, 1)
+    let header = card.rows(1)
+    let (first, end) = s.table.visible_bounds(1000, card.h)
+    let restore = old.confirm && !s.confirm
+    let dialog = f.confirm_bounds()
+    // Short screens can put the dialog over the header or footer.
+    let full = redraw || (restore && (dialog.y < card.y || dialog.y + dialog.h > card.y + (end - first)))
+    if full && !redraw { f.begin() }
+    if full || old.tab != s.tab { f.tab_strip(tabs, s.tabs, s.tab) }
+    if full || old.tick != s.tick {
+        let glyph = pulse.spinner_glyph(s.tick)
+        f.toast(toast, .Info, "$glyph  Sample ${s.tick}")
+    }
+    if full { let _body = f.card(area) }
+    let sorted = old.table.sort != s.table.sort
+    if full || sorted { f.table_header(header, s.cols, s.table, 1) }
+    let all = full || sorted || old.tick != s.tick || old.tab != s.tab || old.table.offset != s.table.offset
+    let moved = old.table.selected != s.table.selected
+    if all || moved || restore {
+        let sizes = pulse.table_widths(s.cols, card.w, 1)
+        for i in first..end {
+            let row = card.rows(1)
+            let covered = restore && row.y >= dialog.y && row.y < dialog.y + dialog.h
+            let selection_changed = moved && (i == old.table.selected || i == s.table.selected)
+            if !all && !covered && !selection_changed { continue }
+            let idx = if s.table.sort is .Some(sort) && sort.desc { 999 - i } else { i }
+            let status = if s.tab == 1 { "Archived" } else if idx % 3 == 0 { "Ready" } else { "Running" }
+            f.data_row(row, s.cols, sizes, ["job-$idx", "${idx + s.tick} ms", status], i == s.table.selected, 1, .Raised)
+        }
+    }
+    let hints = page.rows(1)
+    if full { f.key_hints(hints, s.hints) }
+    if full || moved { f.status_bar(page, "Row ${s.table.selected + 1} / 1000", "Local") }
+    if s.confirm { f.confirm_dialog("Reset", "Reset this view?", 1, 2) }
+}
+
+fn kit_update(mut s: Kit, move e: pulse.Input) -> bool {
+    if e.key == 113 { return false }
+    let height = if e.area.h > 7 { e.area.h - 7 } else { 0u64 }
+    if e.resize { s.table.clamp(1000, height); return true }
+    if s.confirm {
+        if e.activates(2) { s = Kit { previous: s.previous } }
+        else if e.activates(1) || e.key == terminal.KEY_ESCAPE || e.key == 114 { s.confirm = false }
+        return true
+    }
+    if e.key == 114 { s.confirm = true }
+    else if e.key == 116 { s.tab = 1 - s.tab }
+    else if e.key == 110 { s.tick += 1 }
+    else if e.key == 115 { let _changed = s.table.toggle_sort(s.cols, 1) }
+    else {
+        let _changed = s.table.handle_key(terminal.Event.Key { code: e.key, mods: e.mods, kind: terminal.KEY_PRESS }, 1000, height)
+    }
+    true
+}
+
+test "incremental job console matches full redraw including styles and modal focus" {
+    for h in [12u16, 24u16, 50u16] {
+        let app = Kit {}
+        let patch = pulse.Frame.new(80, h)
+        let reference = pulse.Frame.new(80, h)
+        let keys: [u8] = "jjntsrrGkkrrgsjtr rrs"
+        let rev = 0u64
+        for key in keys {
+            assert kit_update(mut app, pulse.Input { key: key.to_u32(), area: patch.area(), target: 2 })
+            if rev == 0 { patch.begin() } else { patch.begin_incremental() }
+            kit_draw(mut app, mut patch, rev == 0)
+            reference.begin()
+            kit_draw(mut app, mut reference, true)
+            assert patch.focus == reference.focus
+            for y in 0u64..h.to_u64() {
+                for x in 0u64..80 {
+                    assert terminal.cell(patch.screen.grid, x, y) == terminal.cell(reference.screen.grid, x, y)
+                }
+            }
+            rev += 1
+            let _a = patch.screen.present(rev)
+            let _b = reference.screen.present(rev)
+            assert patch.screen.out.to_str()? == reference.screen.out.to_str()?
+        }
+    }
+}

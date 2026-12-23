@@ -1,0 +1,83 @@
+namespace official
+
+pub fn bench_kit_pulse_list(mut b: std.perf.Bencher) -> u64 {
+    let list = pulse.VList.new(131072)
+    for i in 0u64..100000 { let _ = list.push(1 + (i % 5).to_i64()) }
+    let sum = 0u64
+    let y = 0i64
+    while b.step() {
+        y = (y + 997) % 300000
+        list.scroll_to(y, 50)
+        let range = list.visible_range(50, 2)
+        sum = sum.wrapping_add(range.first + range.end)
+    }
+    sum
+}
+
+pub fn bench_kit_pulse_commands(mut b: std.perf.Bencher) -> u64 {
+    let commands = Vec.with_capacity<pulse.CommandSpec>(1000)
+    for i in 0u64..1000 {
+        let verb = if i % 5 == 0 { "Restart" } else { "Deploy" }
+        commands.push(pulse.CommandSpec { id: i.to_u32(), title: "$verb service $i", hint: "", group: "", shortcut: "" })
+    }
+    let hits = Vec.with_capacity<u64>(1000)
+    let sum = 0u64
+    while b.step() {
+        pulse.filter_commands(commands, "rst", mut hits)
+        sum = sum.wrapping_add(hits.len())
+    }
+    sum
+}
+
+pub fn bench_kit_pulse_editor(mut b: std.perf.Bencher) -> u64 {
+    let input = pulse.TextInputState.single_line().with_text("Search for services ")
+    let sum = 0u64
+    while b.step() {
+        let _insert = input.insert("東")
+        sum = sum.wrapping_add(input.caret())
+        let _undo = input.handle_key(pulse.KeyEvent { code: 'z', mods: terminal.MOD_CTRL })
+        sum = sum.wrapping_add(input.caret())
+    }
+    sum
+}
+
+pub fn bench_kit_tui_list(mut b: std.perf.Bencher) -> u64 {
+    let list = tui.VList.new(131072)
+    for i in 0u64..100000 { let _ = list.push(1 + (i % 5).to_i64()) }
+    let sum = 0u64
+    let y = 0i64
+    while b.step() {
+        y = (y + 997) % 300000
+        list.scroll_to(y, 50)
+        let range = list.visible_range(50, 2)
+        sum = sum.wrapping_add(range.first + range.end)
+    }
+    sum
+}
+
+pub fn bench_kit_tui_commands(mut b: std.perf.Bencher) -> u64 {
+    let commands = Vec.with_capacity<tui.CommandSpec>(1000)
+    for i in 0u64..1000 {
+        let verb = if i % 5 == 0 { "Restart" } else { "Deploy" }
+        commands.push(tui.CommandSpec { id: i.to_u32(), title: "$verb service $i", hint: "", group: "", shortcut: "" })
+    }
+    let hits = Vec.with_capacity<u64>(1000)
+    let sum = 0u64
+    while b.step() {
+        tui.filter_commands(commands, "rst", mut hits)
+        sum = sum.wrapping_add(hits.len())
+    }
+    sum
+}
+
+pub fn bench_kit_tui_editor(mut b: std.perf.Bencher) -> u64 {
+    let input = tui.TextInputState.single_line().with_text("Search for services ")
+    let sum = 0u64
+    while b.step() {
+        let _insert = input.insert("東")
+        sum = sum.wrapping_add(input.caret())
+        let _undo = input.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL })
+        sum = sum.wrapping_add(input.caret())
+    }
+    sum
+}

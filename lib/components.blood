@@ -1,0 +1,46 @@
+namespace pulse
+
+/// Equal-width tabs. Use the same width to resolve mouse clicks.
+pub fn Frame.tabs(mut f: Frame, id: u64, area: Rect, names: Vec<str>, selected: u64, width: u64) {
+    let bar = f.visible(area)
+    if width == 0 || bar.h == 0 { return }
+    bar.h = 1
+    bar.w = smaller(bar.w, names.len() * smaller(width, bar.w))
+    let _active = f.register(id, bar)
+    let i = 0u64
+    while i < names.len() && bar.w > 0 {
+        let cell = bar.cols(width)
+        if i == selected { f.text(cell, "[${names[i]}]", f.theme.active) }
+        else { f.text(cell, names[i], f.theme.text) }
+        i += 1
+    }
+}
+
+pub fn Frame.metric(mut f: Frame, area: Rect, label: str, value: str) {
+    let body = f.panel(f.visible(area), "")
+    f.text(body.rows(1), label, f.theme.muted)
+    f.text(body.rows(1), value, f.theme.accent)
+}
+
+pub fn Frame.menu(mut f: Frame, id: u64, area: Rect, names: Vec<str>, selected: u64) {
+    let body = f.visible(area)
+    body.h = smaller(body.h, names.len())
+    let _active = f.register(id, body)
+    let i = 0u64
+    while body.h > 0 && body.w > 0 {
+        let row = body.rows(1)
+        if i == selected { f.text(row, "> ${names[i]}", f.theme.active) }
+        else { f.text(row, "  ${names[i]}", f.theme.text) }
+        i += 1
+    }
+}
+
+/// Draw last. Drop underlying hit targets and register dialog controls inside the returned area.
+pub fn Frame.modal(mut f: Frame, width: u64, height: u64) -> Rect {
+    let r = f.area().center(width, height)
+    for target in f.targets { if target.id == f.focus { f.focus = 0; break } }
+    f.targets.clear()
+    terminal.hide_cursor(mut f.screen.grid)
+    terminal.clear_rect(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), f.theme.text)
+    f.panel(r, "")
+}

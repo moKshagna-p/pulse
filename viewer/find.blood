@@ -1,0 +1,58 @@
+namespace viewer
+
+struct Browser {
+    picker: pulse.Picker<pulse.TextLines>
+    context: bool = false
+    view: pulse.Viewport = pulse.Viewport {}
+}
+
+fn results(area: pulse.Rect) -> pulse.Rect {
+    let body = area
+    if body.h >= 3 { body.h -= 1 }
+    if body.w >= 84 { body.w = body.w / 2 }
+    body
+}
+
+fn browse(s: Browser, mut f: pulse.Frame) {
+    let page = f.area()
+    let rows = s.picker.source()
+    if s.context {
+        f.virtual_list(2, page, rows, s.view.top)
+        return
+    }
+    let list = results(page)
+    f.picker(1, list, s.picker)
+    let footer = page
+    let _body = footer.rows(list.h)
+    let n = s.picker.count()
+    f.text(footer, "$n matches   ↑↓ select   Enter open   Esc quit", f.theme.muted)
+    if page.w == list.w { return }
+    let _left = page.cols(list.w)
+    let right = page.rows(list.h)
+    if s.picker.selected() is .Some(index) {
+        let preview = f.panel(right, " Line ${index + 1} ")
+        let i = if index > 2 { index - 2 } else { 0u64 }
+        while preview.h > 0 && i < rows.line_count() {
+            f.text(preview.rows(1), rows.line_at(i), if i == index { f.theme.active } else { f.theme.text })
+            i += 1
+        }
+    }
+}
+
+fn navigate(mut s: Browser, move e: pulse.Input) -> bool {
+    if s.context {
+        if e.key == terminal.KEY_ESCAPE || e.key == 113 { s.context = false; return true }
+        s.view.height = e.area.h
+        let n = s.picker.source().line_count()
+        s.view.seek(s.view.top, n)
+        s.view.key(e.key, n)
+        return true
+    }
+    if e.key == terminal.KEY_ESCAPE { return false }
+    if s.picker.update(1, results(e.area), e) is .Some(index) {
+        s.context = true
+        s.view.height = e.area.h
+        s.view.seek(index, s.picker.source().line_count())
+    }
+    true
+}

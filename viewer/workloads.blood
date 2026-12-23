@@ -1,0 +1,84 @@
+namespace viewer
+
+struct Tasks {
+    names: Vec<str>
+    done: Vec<bool>
+    selected: u64 = 0
+    top: u64 = 0
+    painted_top: u64 = 0
+    painted_selection: u64 = 0
+    toggled: Vec<u64> = []
+}
+
+fn tasks_draw(mut s: Tasks, mut f: pulse.Frame, full: bool) {
+    let body = f.area()
+    let title = body.rows(1)
+    if full { f.text(title, "Tasks | j/k move | x toggle | q quit (session only)", f.theme.accent) }
+    let scroll = s.top != s.painted_top
+    if scroll && !full { f.clear_area(body) }
+    let i = s.top
+    while body.h > 0 && i < s.names.len() {
+        let row = body.rows(1)
+        if full || scroll || i == s.selected || i == s.painted_selection || s.toggled.contains(i) {
+            let cursor = if i == s.selected { ">" } else { " " }
+            let mark = if s.done[i] { "x" } else { " " }
+            f.text(row, "$cursor [$mark] ${s.names[i]}", f.theme.text)
+        }
+        i += 1
+    }
+    s.painted_top = s.top
+    s.painted_selection = s.selected
+    s.toggled.clear()
+}
+
+fn tasks_update(mut s: Tasks, move e: pulse.Input) -> bool {
+    if e.key == 113 { return false }
+    if s.names.is_empty() { return true }
+    if e.key == 106 && s.selected + 1 < s.names.len() { s.selected += 1 }
+    if e.key == 107 && s.selected > 0 { s.selected -= 1 }
+    if e.key == 120 { s.done[s.selected] = !s.done[s.selected]; s.toggled.push(s.selected) }
+    if s.selected < s.top { s.top = s.selected }
+    if e.area.h > 1 && s.selected >= s.top + e.area.h - 1 { s.top = s.selected + 2 - e.area.h }
+    true
+}
+
+fn services_draw(tick: u64, mut f: pulse.Frame) {
+    let body = f.area()
+    f.text(body.rows(1), "Service snapshot $tick | n refresh | q quit (simulated)", f.theme.accent)
+    let i = 0u64
+    while i < 23 && body.h > 0 {
+        let cpu = (tick * 7 + i * 13) % 101
+        let ms = (tick * 17 + i * 31) % 500
+        let status = if ms >= 400 { "SLOW" } else { "OK" }
+        f.text(body.rows(1), "api-$i  CPU $cpu%  p95 ${ms}ms  $status", f.theme.text)
+        i += 1
+    }
+}
+
+fn services_update(mut tick: u64, move e: pulse.Input) -> bool {
+    if e.key == 110 { tick += 1 }
+    e.key != 113
+}
+
+test "batched toggles and scrolling into shorter task names match a fresh frame" {
+    let tasks = Tasks { names: ["long task name", "中", "x", "y"], done: [false, false, false, false] }
+    let patch = pulse.Frame.new(24, 4)
+    let fresh = pulse.Frame.new(24, 4)
+    tasks_draw(mut tasks, mut patch, true)
+    let batches: Vec<str> = ["jxjxk", "jj", "kk", "x"]
+    for batch in batches {
+        let keys: [u8] = batch
+        for key in keys {
+            assert tasks_update(mut tasks, pulse.Input { key: key.to_u32(), area: patch.area() })
+        }
+        patch.begin_incremental()
+        tasks_draw(mut tasks, mut patch, false)
+        fresh.begin()
+        tasks_draw(mut tasks, mut fresh, true)
+        for y in 0u64..4 {
+            for x in 0u64..24 {
+                assert terminal.cell(patch.screen.grid, x, y) == terminal.cell(fresh.screen.grid, x, y)
+            }
+        }
+    }
+}

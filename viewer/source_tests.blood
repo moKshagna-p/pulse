@@ -1,0 +1,20 @@
+namespace viewer
+
+// A sparse source catches reads outside the single visible row.
+struct Sparse { visible: str }
+
+impl pulse.Lines for Sparse {
+    fn line_count(rows: Sparse) -> u64 { 1000000 }
+    fn line_at(rows: Sparse, index: u64) -> view str {
+        assert index == 900000
+        rows.visible
+    }
+}
+
+test "oversized virtual list reads only on-screen rows from an app-defined source" {
+    let f = pulse.Frame.new(10, 3)
+    let source = Sparse { visible: "visible" }
+    f.virtual_list(1, pulse.Rect { y: 2, w: 20, h: 1000000 }, source, 900000)
+    assert terminal.cell_text(f.screen.grid, 0, 2) == "v"
+    f.virtual_list(2, pulse.Rect { x: 10, w: 20, h: 1 }, source, 0)
+}

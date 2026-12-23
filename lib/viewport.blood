@@ -1,0 +1,89 @@
+namespace pulse
+
+@derive(Copy)
+pub struct Viewport {
+    pub top: u64 = 0
+    pub height: u64 = 0
+    pub width: u64 = 0
+}
+
+pub fn Viewport.seek(mut v: Viewport, target: u64, count: u64) {
+    let last = if count > v.height { count - v.height } else { 0u64 }
+    v.top = if target > last { last } else { target }
+}
+
+pub fn Viewport.key(mut v: Viewport, key: u32, count: u64) {
+    if key == 106 || key == terminal.KEY_DOWN { v.seek(v.top + 1, count) }
+    else if key == 107 || key == terminal.KEY_UP { if v.top > 0 { v.top -= 1 } }
+    else if key == 103 || key == terminal.KEY_HOME { v.seek(0, count) }
+    else if key == 71 || key == terminal.KEY_END { v.seek(count, count) }
+    else if key == 100 || key == terminal.KEY_PAGE_DOWN { v.seek(v.top + v.height, count) }
+    else if key == 117 || key == terminal.KEY_PAGE_UP {
+        v.seek(if v.top > v.height { v.top - v.height } else { 0u64 }, count)
+    }
+}
+
+// Fixed-width printable ASCII keeps column clipping safe for untrusted logs.
+fn row(mut out: std.bytes.Bytes, line: str, width: u64) {
+    let i = 0u64
+    while i < width && i < line.len() {
+        let c = line.byte(i)
+        out.push_byte(if c >= 32 && c <= 126 { c } else { 63u8 })
+        i += 1
+    }
+}
+
+pub fn Viewport.draw(v: Viewport, lines: Vec<str>, previous: u64, refresh: bool, mut out: std.bytes.Bytes) {
+    v.draw_source(lines, previous, refresh, mut out)
+}
+
+// For immutable rows a one-line scroll only exposes one new row.
+pub fn Viewport.draw_source<T: Lines>(v: Viewport, lines: T, previous: u64, refresh: bool, mut out: std.bytes.Bytes) {
+    out.clear()
+    if v.height == 0 || v.width == 0 || (!refresh && previous == v.top) { return }
+    out.push_str("\x1b[H")
+    let count = lines.line_count()
+    if !refresh && v.top > 0 && previous == v.top - 1 && v.top < count && v.height <= count - v.top {
+        out.push_str("\x1b[M\x1b[")
+        out.push_u64(v.height)
+        out.push_str("H")
+        row(mut out, lines.line_at(v.top + v.height - 1), v.width)
+    } else if !refresh && v.top < count && previous == v.top + 1 {
+        out.push_str("\x1b[L")
+        row(mut out, lines.line_at(v.top), v.width)
+    } else {
+        out.push_str("\x1b[2J")
+        let i = 0u64
+        while i < v.height && v.top < count && i < count - v.top {
+            if i > 0 { out.push_str("\r\n") }
+            row(mut out, lines.line_at(v.top + i), v.width)
+            i += 1
+        }
+    }
+}
+
+test "bounds and untrusted rows" {
+    let v = Viewport { height: 2, width: 3 }
+    v.key(71, 5)
+    assert v.top == 3
+    v.key(106, 5)
+    assert v.top == 3
+    v.seek(9, 1)
+    assert v.top == 0
+    let out = std.bytes.Bytes.new()
+    row(mut out, "a\x1bbc", 3)
+    assert out.to_str()? == "a?b"
+}
+
+test "page and jump with a partial final page" {
+    let v = Viewport { height: 24, width: 80 }
+    v.key(100, 51)
+    assert v.top == 24
+    v.key(100, 51)
+    assert v.top == 27
+    v.key(117, 51)
+    assert v.top == 3
+    v.key(103, 51)
+    v.key(107, 51)
+    assert v.top == 0
+}

@@ -1,0 +1,183 @@
+namespace pulse
+
+@derive(Copy)
+pub struct Input {
+    pub key: u32 = 0
+    pub mods: u8 = 0
+    pub target: u64 = 0
+    pub click: bool = false
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub tick: bool = false
+    pub resize: bool = false
+    pub area: Rect = Rect {}
+}
+
+@derive(Copy)
+struct Target { id: u64, area: Rect }
+
+pub struct Frame {
+    pub theme: Theme = Theme {}
+    pub screen: terminal.Screen
+    pub interval_ms: u32 = 0
+    pub focus: u64 = 0
+    targets: Vec<Target>
+}
+
+pub fn Frame.new(w: u16, h: u16) -> Frame {
+    Frame { screen: terminal.Screen.new(terminal.Look { theme: .Dark, depth: .Truecolor }, w, h), targets: [] }
+}
+
+pub fn Frame.area(f: Frame) -> Rect {
+    Rect { w: f.screen.cols.to_u64(), h: f.screen.rows.to_u64() }
+}
+
+pub fn Frame.begin(mut f: Frame) {
+    terminal.clear(mut f.screen.grid)
+    terminal.hide_cursor(mut f.screen.grid)
+    f.targets.clear()
+}
+
+pub fn Frame.register(mut f: Frame, id: u64, area: Rect) -> bool {
+    if id == 0 || area.w == 0 || area.h == 0 { return false }
+    f.targets.push(Target { id, area })
+    if f.focus == 0 { f.focus = id }
+    f.focus == id
+}
+
+fn Frame.cycle(mut f: Frame, back: bool) {
+    let n = f.targets.len()
+    if n == 0 { f.focus = 0; return }
+    let i = 0u64
+    while i < n {
+        if f.targets[i].id == f.focus {
+            let next = if back { (i + n - 1) % n } else { (i + 1) % n }
+            f.focus = f.targets[next].id
+            return
+        }
+        i += 1
+    }
+    f.focus = f.targets[0].id
+}
+
+pub fn Frame.route(mut f: Frame, ev: terminal.Event) -> Input {
+    let e = Input { area: f.area(), target: f.focus }
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind != terminal.KEY_RELEASE {
+                e.key = code
+                e.mods = mods
+                if code == terminal.KEY_TAB {
+                    f.cycle((mods & terminal.MOD_SHIFT) != 0)
+                    e.target = f.focus
+                }
+            }
+        },
+        terminal.Event.Resize { .. } => e.resize = true,
+        terminal.Event.Mouse { kind, button, col, row, .. } => {
+            let x = col.to_u64()
+            let y = row.to_u64()
+            let i = f.targets.len()
+            while i > 0 {
+                i -= 1
+                let t = f.targets[i]
+                if t.area.contains(x, y) {
+                    e.target = t.id
+                    e.x = x - t.area.x
+                    e.y = y - t.area.y
+                    if kind == terminal.MOUSE_PRESS && button == 0 {
+                        f.focus = t.id
+                        e.click = true
+                    }
+                    if kind == terminal.MOUSE_SCROLL_UP { e.key = terminal.KEY_UP }
+                    if kind == terminal.MOUSE_SCROLL_DOWN { e.key = terminal.KEY_DOWN }
+                    break
+                }
+            }
+        },
+        _ => {}
+    }
+    e
+}
+
+/// Retain cells only. Re-register targets and the cursor on every pass.
+pub fn Frame.begin_incremental(mut f: Frame) {
+    terminal.reset_clips(mut f.screen.grid)
+    terminal.hide_cursor(mut f.screen.grid)
+    f.targets.clear()
+}
+
+fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let size = host.size()
+    let f = Frame.new(size.ws_col, size.ws_row)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    let deadline = 0u64
+    let interval = 0u32
+    let full = true
+    loop {
+        if full { f.begin() } else { f.begin_incremental() }
+        draw(mut state, mut f, full)
+        full = !incremental
+        if f.focus != 0 {
+            let found = false
+            for t in f.targets { if t.id == f.focus { found = true; break } }
+            if !found {
+                f.focus = 0
+                f.begin()
+                draw(mut state, mut f, true)
+            }
+        }
+        rev += 1
+        let bytes = f.screen.present(rev)
+        if !host.show(mut f.screen, bytes) { return 1 }
+        if interval != f.interval_ms {
+            interval = f.interval_ms
+            deadline = 0
+        }
+        if interval > 0 && deadline == 0 {
+            deadline = host.now() + interval.to_u64() * 1000000
+        }
+        let n = host.read(f.screen.wait_deadline(deadline), mut buf)
+        if n < 0 { return 1 }
+        if deadline > 0 && host.now() >= deadline {
+            deadline = 0
+            if !update(mut state, Input { tick: true, area: f.area(), target: f.focus }) { return 0 }
+        }
+        f.screen.keys_from_host(host)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            if !(ev is terminal.Event.Key { .. }) && !(ev is terminal.Event.Mouse { .. }) { full = true }
+            let e = f.route(ev)
+            if e.key == 99 && (e.mods & terminal.MOD_CTRL) != 0 { return 0 }
+            if (e.key != 0 || e.click || e.resize) && !update(mut state, move e) { return 0 }
+        }
+    }
+}
+
+/// Compatibility entry point for draw callbacks that expect a blank frame every time.
+pub fn run_full<S>(mut state: S, draw: (S, mut Frame) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    session(false, mut state, { mut s, mut f, _full => draw(s, mut f) }, update)
+}
+
+/// On full passes paint the whole view. Otherwise repaint changed cells and
+/// re-register all targets and the cursor. Call f.begin() and repaint everything
+/// on app layout or theme changes. Resize, terminal reports and focus repair
+/// automatically trigger a full pass.
+pub fn run<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    session(true, mut state, draw, update)
+}
+
+/// Alias retained for applications that opted into incremental rendering.
+pub fn run_incremental<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    run(mut state, draw, update)
+}
+
+fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
+    let result = if host.is_tty() { drive(mut host, incremental, mut state, draw, update) } else { 2u8 }
+    let status = terminal.Host.close(move host)
+    if status != 0 { return 1 }
+    result
+}

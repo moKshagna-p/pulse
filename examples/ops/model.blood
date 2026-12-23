@@ -1,0 +1,50 @@
+namespace ops
+
+// Shared simulated data for both renderers. No UI dependencies.
+pub struct Console {
+    pub tabs: Vec<str> = ["Production", "Staging", "Development"]
+    pub groups: Vec<str> = ["Gateway", "Payments", "Search", "Inventory", "Workers", "Analytics"]
+    pub tab: u64 = 0
+    pub group: u64 = 0
+    pub tick: u64 = 0
+    pub help: bool = false
+}
+
+pub fn Console.key(mut s: Console, key: u32) -> bool {
+    if key == 113 { return false }
+    if key == 63 { s.help = !s.help }
+    else if s.help {
+        if key == 27 || key == 13 { s.help = false }
+    } else if key == 106 { s.group = (s.group + 1) % s.groups.len() }
+    else if key == 107 { s.group = (s.group + s.groups.len() - 1) % s.groups.len() }
+    else if key == 116 { s.tab = (s.tab + 1) % s.tabs.len() }
+    else if key == 110 { s.tick += 1 }
+    true
+}
+
+pub fn Console.metric(s: Console, i: u64) -> str {
+    let n = s.tick * 7 + s.tab * 17 + s.group * 13
+    if i == 0 { "${800 + n % 500} req/s" }
+    else if i == 1 { "${20 + n % 180} ms" }
+    else { "${n % 7} alerts" }
+}
+
+pub fn label(i: u64) -> str {
+    if i == 0 { "Throughput" } else if i == 1 { "P95 latency" } else { "Health" }
+}
+
+pub fn Console.cells(s: Console, i: u64) -> Vec<str> {
+    if i == 0 { return ["Instance", "CPU", "P95", "State"] }
+    let n = s.tick * 7 + s.tab * 11 + s.group * 23 + i * 13
+    let ms = n * 3 % 500
+    let status = if ms >= 400 { "SLOW" } else { "OK" }
+    ["${s.groups[s.group]}-$i", "${n % 101}%", "${ms} ms", status]
+}
+
+pub fn Console.footer(s: Console) -> str {
+    "Sample ${s.tick}  |  t env   j/k group   n refresh   ? help   q quit"
+}
+
+pub fn help_lines() -> Vec<str> {
+    ["Keyboard shortcuts", "t       Next environment", "j / k   Select service group", "n       Refresh sample", "?       Close help"]
+}

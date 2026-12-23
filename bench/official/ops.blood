@@ -1,0 +1,58 @@
+namespace official
+
+fn ops_draw(s: ops.Console, mut v: tui.View<u8>) {
+    let w = v.width()
+    let h = v.height()
+    let accent = tui.Color.ansi(6)
+    let muted = tui.Color.ansi(8)
+    if w < 64 || h < 16 {
+        v.text("Resize to 64x16 or larger", foreground: accent)
+        return
+    }
+    v.col(.fill()) { v =>
+        v.row(width: .Fill, height: .fixed(1)) { v =>
+            for i in 0u64..s.tabs.len() {
+                v.col(width: .fixed(16)) { v =>
+                    if i == s.tab { v.text("[${s.tabs[i]}]", foreground: tui.Color.ansi(0), background: accent) }
+                    else { v.text(s.tabs[i]) }
+                }
+            }
+        }
+        v.row(width: .Fill, height: .fixed(4)) { v =>
+            for i in 0u64..3 {
+                let width = if i == 2 { w - 2 * (w / 3) } else { w / 3 }
+                v.col(width: .fixed(width), height: .Fill, border: .Rounded, border_color: muted) { v =>
+                    v.text(ops.label(i), foreground: muted)
+                    v.text(s.metric(i), foreground: accent)
+                }
+            }
+        }
+        v.row(width: .Fill, height: .Fill) { v =>
+            v.col(width: .fixed(20), height: .Fill, border: .Rounded, border_color: muted) { v =>
+                v.text("Services", foreground: accent)
+                for i in 0u64..s.groups.len() {
+                    if i == s.group { v.text("> ${s.groups[i]}", foreground: tui.Color.ansi(0), background: accent) }
+                    else { v.text("  ${s.groups[i]}") }
+                }
+            }
+            v.col(width: .Fill, height: .Fill, border: .Rounded, border_color: muted) { v =>
+                for i in 0u64..h.to_u64() - 8 {
+                    let cells = s.cells(i)
+                    let ink = if i == 0 { accent } else { tui.Color.default() }
+                    v.row(width: .Fill, height: .fixed(1)) { v =>
+                        for j in 0u64..4 {
+                            let width = if j == 0 { w - 46 } else { 8u16 }
+                            v.text(cells[j], width: .fixed(width), foreground: ink)
+                        }
+                    }
+                }
+            }
+        }
+        v.text(s.footer(), foreground: accent)
+        if s.help {
+            v.overlay("help", width: .fixed(36), height: .fixed(7), anchor: .Center, border: .Rounded, border_color: muted, backdrop: false) { v =>
+                for line in ops.help_lines() { v.text(line) }
+            }
+        }
+    }
+}

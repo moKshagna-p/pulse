@@ -1,0 +1,47 @@
+namespace viewer
+
+struct Demo {
+    name: str = ""
+    running: bool = false
+    count: u64 = 0
+    enabled: bool = true
+    history: Vec<u64> = []
+}
+
+fn dashboard(mut s: Demo, mut f: pulse.Frame, full: bool) {
+    f.interval_ms = if s.running { 200u32 } else { 0u32 }
+    let page = f.area()
+    let top = page.rows(2)
+    if full {
+        f.text(top.rows(1), " PULSE  /  Build queue", f.theme.active)
+        f.text(top, " Tab to focus · Enter to activate · Esc to quit", f.theme.muted)
+    }
+    let controls = f.panel_body(page.rows(5), " Project ", full)
+    f.field(1, controls.rows(1), s.name, "Project name")
+    f.checkbox(2, controls.rows(1), "Run tests", s.enabled)
+    let buttons = controls.rows(1).split(.Horizontal, [.Fixed { cells: 9 }, .Fixed { cells: 9 }], 1)
+    f.button(3, buttons[0], if s.running { "Pause" } else { "Build" })
+    f.button(4, buttons[1], "Reset")
+    let stats = f.panel_body(page.rows(5), " Queue ", full)
+    f.text(stats.rows(1), "Completed  ${s.count} / 10", f.theme.text)
+    f.progress(stats.rows(1), s.count * 10)
+    f.sparkline(stats.rows(1), s.history)
+    let report = f.panel_body(page, " Latest build ", full)
+    let checks = if s.enabled { "Enabled" } else { "Skipped" }
+    let name = if s.name.is_empty() { "Untitled" } else { s.name.clone() }
+    f.table(report, [["Project", "Tests", "Builds"], [name, checks, "${s.count}"]], [report.w / 2, report.w / 4, report.w / 4])
+}
+
+fn change(mut s: Demo, move e: pulse.Input) -> bool {
+    if e.key == terminal.KEY_ESCAPE { return false }
+    if e.edit(1, mut s.name) { return true }
+    if e.activates(2) { s.enabled = !s.enabled }
+    if e.activates(3) && s.count < 10 { s.running = !s.running }
+    if e.tick && s.running {
+        s.count += 1
+        if s.count == 10 { s.running = false }
+        s.history.push(s.count * 10)
+    }
+    if e.activates(4) { s = Demo {} }
+    true
+}
