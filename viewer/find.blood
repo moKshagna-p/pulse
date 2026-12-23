@@ -1,7 +1,43 @@
 namespace viewer
 
+struct SearchRows {
+    lines: pulse.TextLines
+    outline: bool
+    indices: Vec<u64> = []
+}
+
+fn SearchRows.original(rows: SearchRows, i: u64) -> u64 {
+    if rows.outline { rows.indices[i] } else { i }
+}
+
+impl pulse.Lines for SearchRows {
+    fn line_count(rows: SearchRows) -> u64 {
+        if rows.outline { rows.indices.len() } else { rows.lines.line_count() }
+    }
+    fn line_at(rows: SearchRows, i: u64) -> view str {
+        rows.lines.line_at(rows.original(i))
+    }
+}
+
+fn browser_for(move lines: pulse.TextLines, outline: bool) -> Browser {
+    let rows = SearchRows { lines: move lines, outline: outline }
+    if outline {
+        for i in 0u64..rows.lines.line_count() {
+            let line = rows.lines.line_at(i)
+            if line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("priv fn ")
+                || line.starts_with("struct ") || line.starts_with("pub struct ")
+                || line.starts_with("enum ") || line.starts_with("pub enum ")
+                || line.starts_with("trait ") || line.starts_with("pub trait ")
+                || line.starts_with("impl ") || line.starts_with("test ") {
+                rows.indices.push(i)
+            }
+        }
+    }
+    Browser { picker: pulse.Picker.new(move rows) }
+}
+
 struct Browser {
-    picker: pulse.Picker<pulse.TextLines>
+    picker: pulse.Picker<SearchRows>
     context: bool = false
     view: pulse.Viewport = pulse.Viewport {}
 }
@@ -15,7 +51,7 @@ fn results(area: pulse.Rect) -> pulse.Rect {
 
 fn browse(s: Browser, mut f: pulse.Frame) {
     let page = f.area()
-    let rows = s.picker.source()
+    let rows = s.picker.source().lines
     if s.context {
         f.virtual_list(2, page, rows, s.view.top)
         return
@@ -29,7 +65,8 @@ fn browse(s: Browser, mut f: pulse.Frame) {
     if page.w == list.w { return }
     let _left = page.cols(list.w)
     let right = page.rows(list.h)
-    if s.picker.selected() is .Some(index) {
+    if s.picker.selected() is .Some(result) {
+        let index = s.picker.source().original(result)
         let preview = f.panel(right, " Line ${index + 1} ")
         let i = if index > 2 { index - 2 } else { 0u64 }
         while preview.h > 0 && i < rows.line_count() {
@@ -43,7 +80,7 @@ fn navigate(mut s: Browser, move e: pulse.Input) -> bool {
     if s.context {
         if e.key == terminal.KEY_ESCAPE || e.key == 113 { s.context = false; return true }
         s.view.height = e.area.h
-        let n = s.picker.source().line_count()
+        let n = s.picker.source().lines.line_count()
         s.view.seek(s.view.top, n)
         s.view.key(e.key, n)
         return true
@@ -52,7 +89,30 @@ fn navigate(mut s: Browser, move e: pulse.Input) -> bool {
     if s.picker.update(1, results(e.area), e) is .Some(index) {
         s.context = true
         s.view.height = e.area.h
-        s.view.seek(index, s.picker.source().line_count())
+        s.view.seek(s.picker.source().original(index), s.picker.source().lines.line_count())
     }
     true
+}
+
+test "outline filters declarations and opens the original source row" {
+    let text = "namespace sample\r\nfn first() {\n    // second\n}\npub fn second() {\n}\n"
+    let s = browser_for(pulse.TextLines.new(text.clone()), true)
+    let area = pulse.Rect { w: 90, h: 2 }
+    assert s.picker.count() == 2
+    assert navigate(mut s, pulse.Input { area: area, target: 1, key: 'c' })
+    assert s.picker.count() == 1
+    assert navigate(mut s, pulse.Input { area: area, target: 1, key: terminal.KEY_ENTER })
+    assert s.context && s.view.top == 4
+    assert navigate(mut s, pulse.Input { area: area, key: terminal.KEY_ESCAPE })
+    assert !s.context && s.picker.count() == 1
+    let all = browser_for(pulse.TextLines.new(move text), false)
+    assert all.picker.count() == 6
+    assert all.picker.source().original(3) == 3
+}
+
+test "empty outline stays empty on Enter" {
+    let s = browser_for(pulse.TextLines.new("    fn nested() {}\n"), true)
+    assert s.picker.count() == 0
+    assert navigate(mut s, pulse.Input { target: 1, key: terminal.KEY_ENTER })
+    assert !s.context
 }

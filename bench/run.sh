@@ -10,7 +10,7 @@ if [ "${1:-}" = "--verify" ]; then
     blood --frozen build viewer.main --release -o pulse
     output=$(./pulse --help)
     printf '%s\n' "$output" | grep -q 'Usage: pulse'
-    for flag in --fast --mmap --tasks --find; do
+    for flag in --fast --mmap --tasks --find --outline; do
         status=0
         output=$(./pulse "$flag") || status=$?
         if [ "$status" -ne 2 ] || ! printf '%s\n' "$output" | grep -q 'Usage: pulse'; then
