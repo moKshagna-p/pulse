@@ -18,13 +18,26 @@ pub struct TextLines {
 }
 
 pub fn TextLines.new(move text: str) -> TextLines {
-    let offsets = Vec.with_capacity<u64>(std.bytes.count_byte(text, 10) + 2)
+    let bytes: [u8] = text
+    let breaks = std.bytes.count_byte(bytes, 10)
+    let offsets = Vec.with_capacity<u64>(breaks + 2)
     let at = 0u64
     offsets.push(0)
-    while at < text.len() {
-        let _end = std.bytes.next_line(text, mut at)
+    // Collect every newline in a block before loading the next one.
+    while offsets.len() <= breaks && bytes.len - at >= 32 {
+        let block = std.simd.u8x32.load(bytes, at)
+        let mask = (block == 10u8).bitmask()
+        while mask != 0 {
+            offsets.push(at + mask.trailing_zeros().to_u64() + 1)
+            mask = mask & (mask - 1)
+        }
+        at += 32
+    }
+    while offsets.len() <= breaks {
+        at = std.bytes.find_byte(bytes, at, bytes.len, 10) + 1
         offsets.push(at)
     }
+    if offsets[breaks] != bytes.len { offsets.push(bytes.len) }
     TextLines { text: move text, offsets: move offsets }
 }
 
@@ -67,4 +80,20 @@ test "owned and indexed renderers agree at the last page" {
     f.virtual_list(1, f.area(), rows, 1)
     assert terminal.cell_text(f.screen.grid, 0, 0) == "s"
     assert terminal.cell_text(f.screen.grid, 0, 1) == "t"
+}
+
+test "indexed rows agree with standard lines at every block alignment" {
+    let data = std.bytes.Bytes.new()
+    for padding in 0u64..65 {
+        data.clear()
+        for _ in 0u64..padding { data.push_byte(97) }
+        data.push_str("\r\n東京\n")
+        for _ in 0u64..67 { data.push_byte(10) }
+        data.push_str("é\nfinal")
+        let text = data.to_str()?
+        let expected = text.lines()
+        let rows = TextLines.new(move text)
+        assert rows.line_count() == expected.len()
+        for i in 0u64..expected.len() { assert rows.line_at(i) == expected[i] }
+    }
 }
