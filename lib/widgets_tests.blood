@@ -102,3 +102,13 @@ test "metric and table rows clip to narrow rectangles" {
     assert terminal.cell_text(f.screen.grid, 3, 4) == " "
     f.metric(Rect { x: 12, w: 10, h: 4 }, "hidden", "0")
 }
+
+test "ignored input leaves the frame alone and the next action keeps its target" {
+    let f = Frame.new(20, 6)
+    f.button(1, f.area(), "Run")
+    assert !f.route(terminal.Event.Key { code: 106, mods: 0, kind: terminal.KEY_RELEASE }).actionable()
+    assert !f.route(terminal.Event.Mouse { col: 2, row: 0, button: 0, kind: terminal.MOUSE_RELEASE, mods: 0 }).actionable()
+    let click = f.route(terminal.Event.Mouse { col: 2, row: 0, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 })
+    assert click.actionable() && click.activates(1)
+    assert Input { resize: true }.actionable()
+}

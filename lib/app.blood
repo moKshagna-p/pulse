@@ -107,6 +107,10 @@ pub fn Frame.begin_incremental(mut f: Frame) {
     f.targets.clear()
 }
 
+fn Input.actionable(e: Input) -> bool {
+    e.key != 0 || e.click || e.resize
+}
+
 fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = host.size()
     let f = Frame.new(size.ws_col, size.ws_row)
@@ -138,20 +142,31 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
         if interval > 0 && deadline == 0 {
             deadline = host.now() + interval.to_u64() * 1000000
         }
-        let n = host.read(f.screen.wait_deadline(deadline), mut buf)
-        if n < 0 { return 1 }
-        if deadline > 0 && host.now() >= deadline {
-            deadline = 0
-            if !update(mut state, Input { tick: true, area: f.area(), target: f.focus }) { return 0 }
-        }
-        f.screen.keys_from_host(host)
-        loop {
-            let ev = f.screen.read_event(buf[0..n.to_u64()])
-            if ev is terminal.Event.None { break }
-            if !(ev is terminal.Event.Key { .. }) && !(ev is terminal.Event.Mouse { .. }) { full = true }
-            let e = f.route(ev)
-            if e.key == 99 && (e.mods & terminal.MOD_CTRL) != 0 { return 0 }
-            if (e.key != 0 || e.click || e.resize) && !update(mut state, move e) { return 0 }
+        // A partial escape sequence or ignored release can wait for more input.
+        let redraw = false
+        while !redraw {
+            let n = host.read(f.screen.wait_deadline(deadline), mut buf)
+            if n < 0 { return 1 }
+            if deadline > 0 && host.now() >= deadline {
+                deadline = 0
+                if !update(mut state, Input { tick: true, area: f.area(), target: f.focus }) { return 0 }
+                redraw = true
+            }
+            f.screen.keys_from_host(host)
+            loop {
+                let ev = f.screen.read_event(buf[0..n.to_u64()])
+                if ev is terminal.Event.None { break }
+                if !(ev is terminal.Event.Key { .. }) && !(ev is terminal.Event.Mouse { .. }) {
+                    full = true
+                    redraw = true
+                }
+                let e = f.route(ev)
+                if e.key == 99 && (e.mods & terminal.MOD_CTRL) != 0 { return 0 }
+                if e.actionable() {
+                    if !update(mut state, move e) { return 0 }
+                    redraw = true
+                }
+            }
         }
     }
 }
