@@ -13,13 +13,47 @@ pub fn Frame.clear_area(mut f: Frame, area: Rect) {
     let _cleared = f.surface(area, terminal.default_style())
 }
 
+// Keep the complete cluster that reaches the edge, including trailing combining marks.
+fn display_end(value: str, width: u64, method: ui.tokens.WidthMethod) -> u64 {
+    let bytes: [u8] = value
+    if std.bytes.is_ascii(bytes[0..width + 1]) { return width }
+    if value.len() / 4 <= width { return value.len() }
+    let at = 0u64
+    let cells = 0u64
+    while at < value.len() && cells < width {
+        let end = std.text.cluster_at(value, at).end
+        cells += ui.tokens.cluster_width_with(value, at, end, method)
+        at = end
+    }
+    at
+}
+
+@inline(always)
+fn Frame.draw_text(mut f: Frame, r: Rect, value: str, style: terminal.Style) -> u64 {
+    if value.len() <= r.w {
+        if terminal.has_term_hazard(value) {
+            return terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, terminal.sanitize_visible(value), style)
+        }
+        return terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, value, style)
+    }
+    f.draw_overflow(r, value, style)
+}
+
+fn Frame.draw_overflow(mut f: Frame, r: Rect, value: str, style: terminal.Style) -> u64 {
+    let end = display_end(value, r.w, f.screen.grid.width_method)
+    let prefix = value[0..end]
+    // A hidden control also causes sanitize_visible to double visible backslashes.
+    let escape = terminal.has_term_hazard(prefix) ||
+        (end < value.len() && prefix.contains("\\") && terminal.has_term_hazard(value))
+    if escape {
+        return terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, terminal.sanitize_visible(prefix), style)
+    }
+    terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, prefix, style)
+}
+
 pub fn Frame.text(mut f: Frame, r: Rect, value: str, style: terminal.Style) {
     if r.h == 0 || r.w == 0 { return }
-    if terminal.has_term_hazard(value) {
-        let _n = terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, terminal.sanitize_visible(value), style)
-    } else {
-        let _n = terminal.put_str_clipped(mut f.screen.grid, r.x, r.y, r.w, value, style)
-    }
+    let _n = f.draw_text(r, value, style)
 }
 
 pub fn Frame.panel(mut f: Frame, r: Rect, title: str) -> Rect {

@@ -58,14 +58,8 @@ fn Frame.surface(mut f: Frame, area: Rect, style: terminal.Style) -> Rect {
 pub fn Frame.span(mut f: Frame, mut line: Rect, text: str, style: terminal.Style) {
     line = f.visible(line)
     if line.w == 0 || line.h == 0 { return }
-    if terminal.has_term_hazard(text) {
-        let clean = terminal.sanitize_visible(text)
-        let end = terminal.put_str_clipped(mut f.screen.grid, line.x, line.y, line.w, clean, style)
-        let _used = line.cols(end - line.x)
-    } else {
-        let end = terminal.put_str_clipped(mut f.screen.grid, line.x, line.y, line.w, text, style)
-        let _used = line.cols(end - line.x)
-    }
+    let end = f.draw_text(line, text, style)
+    let _used = line.cols(end - line.x)
 }
 
 pub fn Frame.toast(mut f: Frame, area: Rect, kind: ToastKind, message: str) {

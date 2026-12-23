@@ -200,3 +200,30 @@ test "zero means unfocused across controls and text entry" {
     let picker = Picker.new(move names)
     assert picker.update(0, area, enter) == .None
 }
+
+test "clipped text and span match full sanitization at every cell boundary" {
+    let cases: Vec<str> = ["abcdé👨‍👩‍👧‍👦東京🇮🇳 xyz", "a\\path with a hidden control\x1b", "x\t東\r\n☀️", "a\x1b]52;c;evil\x07", "क्‍षé👩‍💻"]
+    let methods: Vec<ui.tokens.WidthMethod> = [.Unicode, .UnicodeWide, .NoZwj, .Wcwidth]
+    for method in methods {
+        for head in cases {
+            let value = "${head}abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+            for width in 1u64..20 {
+                let f = Frame.new(22, 2)
+                let reference = Frame.new(22, 2)
+                f.screen.grid.width_method = method
+                reference.screen.grid.width_method = method
+                let line = Rect { x: 1, w: width, h: 1 }
+                f.text(line, value, f.theme.text)
+                line.y = 1
+                f.span(mut line, value, f.theme.text)
+                let safe = if terminal.has_term_hazard(value) { terminal.sanitize_visible(value) } else { value.clone() }
+                for y in 0u64..2 {
+                    let end = terminal.put_str_clipped(mut reference.screen.grid, 1, y, width, safe, f.theme.text)
+                    assert line.x == end
+                }
+                assert f.screen.present(1) == reference.screen.present(1)
+                assert f.screen.out.to_str()? == reference.screen.out.to_str()?
+            }
+        }
+    }
+}
