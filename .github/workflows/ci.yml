@@ -51,7 +51,9 @@ jobs:
           ./toolchain/blood -V
           echo "$PWD/toolchain" >> "$GITHUB_PATH"
       - name: Check types, ownership and locked dependencies
-        run: blood --frozen check
+        run: |
+          blood check
+          git diff --exit-code -- package.lock
       - name: Lint
         run: blood --frozen lint
       - name: Development tests
