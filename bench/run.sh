@@ -8,6 +8,9 @@ blood build viewer.main --release -o pulse
 if [ "${1:-}" = "--pages" ]; then
     exec uv run bench/pages.py
 fi
+if [ "${1:-}" = "--releases" ]; then
+    PYTHONDONTWRITEBYTECODE=1 exec uv run bench/run.py "$@"
+fi
 blood build official.main --release -o bench/official/official
 if [ "${1:-}" = "--kit" ] || [ "${1:-}" = "--blood" ]; then
     PYTHONDONTWRITEBYTECODE=1 exec uv run bench/run.py "$1"

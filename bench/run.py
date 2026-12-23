@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages]."""
+"""Run bench/run.sh [--startup | --standard | --blood | --ops | --kit | --pages | --releases [baseline]]."""
 
 import os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -90,7 +90,7 @@ def dashboard():
         yield ord("n") if tick else None, page
 
 
-def measure(app, args, events, steps, size):
+def measure(app, args, events, steps, size, releases=0):
     _, target = next(events)
     screen = Screen(size[1], size[0])
     stream = Stream(screen)
@@ -108,6 +108,9 @@ def measure(app, args, events, steps, size):
 
     def frame(key, target):
         total = 0
+        for _ in range(releases):
+            os.write(fd, b"\x1b[<0;1;1m")
+            time.sleep(0.00025)
         start = time.perf_counter_ns()
         os.write(fd, bytes([key]))
         while True:
@@ -241,6 +244,22 @@ def compare(title, args, events, steps, log=False, size=(24, 80)):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--releases"]:
+        from itertools import islice
+
+        programs = ["./pulse", *sys.argv[2:]]
+        samples = {app: [] for app in programs}
+        for run in range(6):
+            for app in (programs if run % 2 == 0 else reversed(programs)):
+                # One refresh verifies that ignored input left the dashboard responsive.
+                events = ((key, page + [""] * 26) for key, page in islice(dashboard(), 2))
+                cpu = measure(app, ["--services"], events, 1, (50, 200), releases=1000)[0]
+                samples[app].append(round(cpu / 1000, 3))
+        for app, times in samples.items():
+            print(f"{app} CPU ms per 1,000 releases + refresh, median of 6: "
+                  f"{statistics.median(times):.3f}  runs: {times}")
+        sys.exit(0)
+
     if startup_only or sys.argv[1:] == ["--standard"]:
         # Match upstream dimensions and item counts, measuring real PTY interactions.
         cases = [(64, 50, 200), (2048, 50, 200), (16384, 50, 200)]
