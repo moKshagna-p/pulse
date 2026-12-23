@@ -54,7 +54,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     let args = std.os.args()
     let usage = "Usage: pulse [--fast | --mmap | --find] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --async | --demo | --ops | --kit\nLog keys: j/k scroll, d/u page, g/G first/last, q quit\n"
     if args.len() == 1 && args[0] == "--help" {
-        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\n$usage")?
+        let demos = "  --demo      Build queue       Tab focus, Enter activate, Esc quit\n  --ops       Service console   t environment, j/k group, ? help\n  --kit       Job table         j/k move, s sort, t tab, r reset\n  --async     Background job    r start, c cancel, x tap\n  --services  Service snapshot  n refresh\n"
+        let files = "  --tasks     Checklist         j/k move, x toggle (session only)\n  --find      Line picker       type to filter, Enter open, Esc back/quit\n  --fast      ASCII view        replaces non-printable and non-ASCII bytes\n  --mmap      Mapped view       keep the file unchanged while open\n"
+        std.sys.Stdio.write_out("Pulse | A high-performance TUI framework built in Blood\n\n$usage\nDemos (q quits except in --demo)\n$demos\nFile modes\n$files")?
         return 0
     }
     let fast = args.len() > 0 && args[0] == "--fast"
