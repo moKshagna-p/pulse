@@ -1,0 +1,112 @@
+namespace pulse
+
+/// A job owns its input. Check cancelled between chunks of work and return
+/// promptly on cancellation. Only the UI thread receives the final message.
+pub trait Job<M> {
+    fn perform(move job: Self, cancelled: () -> bool) -> M
+}
+
+pub enum Action<Q> { Continue, Quit, Cancel, Start(Q) }
+
+enum Poll { Idle, Pending, Delivered }
+
+struct Envelope<T> { id: u64, value: T }
+
+fn worker<M: std.Portable, Q: Job<M> + std.Portable>(requests: std.sync.Channel<Envelope<Q>>, replies: std.sync.Channel<Envelope<M>>, current: std.sync.Atomic<u64>) {
+    loop {
+        let req = try { requests.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let id = req.id
+        if current.load(.Acquire) != id { continue }
+        let value = req.value.perform({ => current.load(.Acquire) != id })
+        if current.load(.Acquire) == id {
+            let _ = replies.send(Envelope<M> { id, value: move value })
+        }
+    }
+}
+
+// Odd generations are active. Only the UI thread advances the generation.
+fn dispatch<Q: std.Portable>(move action: Action<Q>, requests: std.sync.Channel<Envelope<Q>>, current: std.sync.Atomic<u64>) -> bool {
+    match action {
+        .Continue => true,
+        .Quit => false,
+        .Cancel => {
+            let id = current.load(.Relaxed)
+            current.store(id + id % 2, .Release)
+            true
+        },
+        .Start(job) => {
+            let old = current.load(.Relaxed)
+            let id = old + 1 + old % 2
+            current.store(id, .Release)
+            let _ = requests.try_recv()
+            let _ = requests.try_send(Envelope<Q> { id, value: move job })
+            true
+        },
+    }
+}
+
+fn receive<S, M: std.Portable>(mut state: S, replies: std.sync.Channel<Envelope<M>>, current: std.sync.Atomic<u64>, message: (mut S, move M) -> ()) -> Poll {
+    let id = current.load(.Relaxed)
+    if id % 2 == 0 { return .Idle }
+    while replies.try_recv() is .Ok(reply) {
+        if reply.id == id {
+            current.store(id + 1, .Release)
+            message(mut state, move reply.value)
+            return .Delivered
+        }
+    }
+    .Pending
+}
+
+/// Provide std.tasks.PoolTasks for concurrent execution. One worker, one queued replacement, latest request wins. Completion is
+/// checked every 4 ms while active, independently of application ticks.
+pub fn run_tasks<S, M: std.Portable, Q: Job<M> + std.Portable>(move initial: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> Action<Q>, message: (mut S, move M) -> ()) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+    let requests = std.sync.Channel.new<Envelope<Q>>(1)
+    let replies = std.sync.Channel.new<Envelope<M>>(1)
+    let current = std.sync.Atomic.new<u64>(0)
+    let code = scope {
+        let state = move initial
+        let task = fork { worker<M, Q>(requests, replies, current) }
+        let result = session(true, mut state, draw,
+            { mut s, move e => dispatch(update(mut s, move e), requests, current) },
+            { mut s => receive(mut s, replies, current, message) })
+        current.store(0, .Release)
+        requests.close()
+        replies.close()
+        let _ = std.tasks.Task.join(move task)
+        result
+    }
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
+    let _ = std.sync.Atomic.into_inner(move current)
+    code
+}
+
+test "replacement is bounded and cancelled or stale messages never reach state" {
+    let requests = std.sync.Channel.new<Envelope<u64>>(1)
+    let replies = std.sync.Channel.new<Envelope<u64>>(1)
+    let current = std.sync.Atomic.new<u64>(0)
+    let state = 0u64
+    assert dispatch(Action.Start(1u64), requests, current)
+    let first = current.load(.Relaxed)
+    assert dispatch(Action.Start(2u64), requests, current)
+    assert requests.try_recv() is .Ok(Envelope { value: 2, .. })
+    assert requests.try_recv() is .Err(.Empty)
+    let second = current.load(.Relaxed)
+    assert replies.try_send(Envelope { id: first, value: 1u64 }) is .Ok(_)
+    assert receive(mut state, replies, current, { mut s, move m => s = m }) is .Pending
+    assert state == 0
+    assert replies.try_send(Envelope { id: second, value: 2u64 }) is .Ok(_)
+    assert dispatch(Action.Cancel, requests, current)
+    assert receive(mut state, replies, current, { mut s, move m => s = m }) is .Idle
+    assert dispatch(Action.Start(3u64), requests, current)
+    assert receive(mut state, replies, current, { mut s, move m => s = m }) is .Pending
+    assert state == 0
+    assert replies.try_send(Envelope { id: current.load(.Relaxed), value: 3u64 }) is .Ok(_)
+    assert receive(mut state, replies, current, { mut s, move m => s = m }) is .Delivered
+    assert state == 3
+    assert receive(mut state, replies, current, { mut s, move m => s = m }) is .Idle
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
+    let _ = std.sync.Atomic.into_inner(move current)
+}

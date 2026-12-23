@@ -111,7 +111,7 @@ fn Input.actionable(e: Input) -> bool {
     e.key != 0 || e.click || e.resize
 }
 
-fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = host.size()
     let f = Frame.new(size.ws_col, size.ws_row)
     let buf: [u8; 4096] = [0u8; 4096]
@@ -145,7 +145,16 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
         // A partial escape sequence or ignored release can wait for more input.
         let redraw = false
         while !redraw {
-            let n = host.read(f.screen.wait_deadline(deadline), mut buf)
+            let until = deadline
+            match poll(mut state) {
+                .Idle => {},
+                .Pending => {
+                    let check = host.now() + 4_000_000
+                    if until == 0 || check < until { until = check }
+                },
+                .Delivered => break,
+            }
+            let n = host.read(f.screen.wait_deadline(until), mut buf)
             if n < 0 { return 1 }
             if deadline > 0 && host.now() >= deadline {
                 deadline = 0
@@ -173,7 +182,7 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
 
 /// Compatibility entry point for draw callbacks that expect a blank frame every time.
 pub fn run_full<S>(mut state: S, draw: (S, mut Frame) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    session(false, mut state, { mut s, mut f, _full => draw(s, mut f) }, update)
+    session(false, mut state, { mut s, mut f, _full => draw(s, mut f) }, update, { mut _s => Poll.Idle })
 }
 
 /// On full passes paint the whole view. Otherwise repaint changed cells and
@@ -181,7 +190,7 @@ pub fn run_full<S>(mut state: S, draw: (S, mut Frame) -> (), update: (mut S, mov
 /// on app layout or theme changes. Resize, terminal reports and focus repair
 /// automatically trigger a full pass.
 pub fn run<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    session(true, mut state, draw, update)
+    session(true, mut state, draw, update, { mut _s => Poll.Idle })
 }
 
 /// Alias retained for applications that opted into incremental rendering.
@@ -189,9 +198,9 @@ pub fn run_incremental<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), up
     run(mut state, draw, update)
 }
 
-fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
-    let result = if host.is_tty() { drive(mut host, incremental, mut state, draw, update) } else { 2u8 }
+    let result = if host.is_tty() { drive(mut host, incremental, mut state, draw, update, poll) } else { 2u8 }
     let status = terminal.Host.close(move host)
     if status != 0 { return 1 }
     result
