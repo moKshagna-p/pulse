@@ -66,10 +66,12 @@ fn evaluate(pattern: Vec<Term>, line: str, o: Options, mut cols: Vec<Column>, mu
         let t = pattern[j]
         if j > 0 && !t.alternative && !ok { return Hit { score: -1 } }
         if t.alternative && ok { continue }
-        let h = if !ascii && (t.fold || t.normalize) {
-            let text = if t.fold { std.text.lower(line) } else { line.clone() }
+        let h = if !ascii && t.fold {
+            let text = std.text.lower(line)
             if t.normalize { match_line(t, normalized(text), o, mut cols, mut matcher) }
             else { match_line(t, text, o, mut cols, mut matcher) }
+        } else if !ascii && t.normalize {
+            match_line(t, normalized(line), o, mut cols, mut matcher)
         } else { match_line(t, line, o, mut cols, mut matcher) }
         ok = (h.score >= 0) != t.negate
         if ok && !t.negate {
