@@ -112,3 +112,38 @@ test "ignored input leaves the frame alone and the next action keeps its target"
     assert click.actionable() && click.activates(1)
     assert Input { resize: true }.actionable()
 }
+
+test "checklist retains hit targets and clears old rows on shrink and replacement" {
+    let labels: Vec<str> = ["long label", "中", "last"]
+    let list = Checklist.new(move labels)
+    let f = Frame.new(14, 4)
+    let area = Rect { x: 1, y: 1, w: 13, h: 3 }
+    f.focus = 9
+    list.draw(mut f, 7, area, true)
+    assert !list.update(7, Input { target: 9, key: 120 })
+    f.begin_incremental()
+    list.draw(mut f, 7, area, false)
+    let click = f.route(terminal.Event.Mouse { col: 3, row: 3, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 })
+    assert f.focus == 7 && list.update(7, click)
+    assert list.checked(2)
+    f.begin_incremental()
+    list.draw(mut f, 7, Rect { h: 1, ..area }, false)
+    assert terminal.cell_text(f.screen.grid, 7, 1) == "l"
+    assert terminal.cell_text(f.screen.grid, 4, 1) == "x"
+    let fresh = Frame.new(14, 4)
+    list.draw(mut fresh, 7, Rect { h: 1, ..area }, true)
+    for y in 0u64..4 {
+        for x in 0u64..14 {
+            assert terminal.cell(f.screen.grid, x, y) == terminal.cell(fresh.screen.grid, x, y)
+        }
+    }
+    let empty: Vec<str> = []
+    list = Checklist.new(move empty)
+    f.begin_incremental()
+    list.draw(mut f, 7, area, false)
+    fresh.begin()
+    for x in 0u64..14 {
+        assert terminal.cell(f.screen.grid, x, 1) == terminal.cell(fresh.screen.grid, x, 1)
+    }
+    assert !f.route(terminal.Event.Mouse { col: 3, row: 1, kind: terminal.MOUSE_PRESS, button: 0, mods: 0 }).click
+}
