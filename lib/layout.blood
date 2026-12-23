@@ -109,3 +109,17 @@ test "weighted tracks reserve fixed cells and gaps on both axes" {
     let small = r.split(.Vertical, tracks, 1)
     assert small[0].h == 1 && small[1].h == 0 && small[2].h == 0
 }
+
+/// Reserve a right-hand track only if the primary content keeps its minimum width.
+pub fn Rect.trailing_cols(mut r: Rect, width: u64, minimum: u64) -> Rect {
+    if r.w < minimum || r.w - minimum < width { return Rect {} }
+    r.w -= width
+    Rect { x: r.x + r.w, w: width, ..r }
+}
+
+test "optional tracks collapse without consuming primary content" {
+    let r = Rect { x: 3, y: 2, w: 12, h: 5 }
+    assert r.trailing_cols(5, 8).w == 0
+    assert r.trailing_cols(4, 8) == Rect { x: 11, y: 2, w: 4, h: 5 }
+    assert r.w == 8 && !r.contains(11, 2)
+}

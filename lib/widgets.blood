@@ -130,3 +130,38 @@ pub fn Input.edit(e: Input, id: u64, mut value: str) -> bool {
     }
     false
 }
+
+/// Paint the first column of a viewport-height track. Offsets and totals are in cells.
+pub fn Frame.scrollbar(mut f: Frame, area: Rect, top: u64, total: u64) {
+    let track = f.visible(area)
+    if track.w == 0 || track.h == 0 { return }
+    let bar = track.cols(1)
+    if total <= bar.h { f.clear_area(bar); return }
+    let size = bar.h * bar.h / total
+    if size == 0 { size = 1 }
+    let travel = bar.h - size
+    let limit = total - bar.h
+    let offset = smaller(top, limit)
+    // Screen dimensions are u16. Keep the product within u64 even for huge sources.
+    while limit > 0xffff_ffff_ffff {
+        limit >>= 1
+        offset >>= 1
+    }
+    let start = travel * offset / limit
+    terminal.fill_rect(mut f.screen.grid, terminal.rect(bar.x, bar.y, 1, bar.h), std.text.Char(9617), f.theme.muted)
+    terminal.fill_rect(mut f.screen.grid, terminal.rect(bar.x, bar.y + start, 1, size), std.text.Char(9608), f.theme.accent)
+}
+
+test "scrollbar clips, clamps and clears when all rows fit" {
+    let f = Frame.new(3, 5)
+    let r = Rect { x: 1, y: 1, w: 8, h: 9 }
+    f.scrollbar(r, 0, 8)
+    assert terminal.cell_text(f.screen.grid, 1, 2) == "█"
+    assert terminal.cell_text(f.screen.grid, 1, 3) == "░"
+    assert terminal.cell_text(f.screen.grid, 2, 2) == " "
+    f.scrollbar(r, 99, 8)
+    assert terminal.cell_text(f.screen.grid, 1, 4) == "█"
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "░"
+    f.scrollbar(r, 0, 4)
+    assert terminal.cell_text(f.screen.grid, 1, 4) == " "
+}
