@@ -385,18 +385,16 @@ pub fn VList.seek(l: VList, y: i64) -> Seek {
 /// (`0 <= y < l.total`), skipping zero-height rows whose `top == y` (including at `y == 0`).
 @budget(max_heap_allocs: 0)
 priv fn seek_raw(l: VList, y: i64) -> Seek {
-    let limit = l.hi
     let idx = 0u64
     let acc = 0i64
-    let step = l.cap
+    // The root and every prefix past the live rows sum to total, strictly above y.
+    let step = l.cap >> 1
     while step > 0 {
         let next = idx + step
-        if next <= limit {
-            let cand = acc.saturating_add(l.bit[next])
-            if cand <= y {
-                idx = next
-                acc = cand
-            }
+        let cand = acc + l.bit[next]
+        if cand <= y {
+            idx = next
+            acc = cand
         }
         step = step >> 1
     }

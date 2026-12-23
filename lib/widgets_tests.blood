@@ -228,3 +228,47 @@ test "clipped text and span match full sanitization at every cell boundary" {
         }
     }
 }
+
+test "fields and sparklines match formatted labels and scalar glyphs on repeated frames" {
+    let f = Frame.new(12, 4)
+    let reference = Frame.new(12, 4)
+    let samples: Vec<u64> = [0, 15, 30, 45, 60, 75, 90, 101]
+    let values: Vec<str> = ["", "abc", "東京é", "12345678901éx", "abc\\d123456789\t"]
+    for value in values {
+        let label = "$value▏"
+        for rev in 1u64..3 {
+            f.begin()
+            reference.begin()
+            let area = f.area()
+            for id in 1u64..3 {
+                let row = area.rows(1)
+                f.field(id, row, value, "hint")
+                let active = reference.register(id, row)
+                if active { reference.text(row, label, reference.theme.active) }
+                else { reference.text(row, if value.is_empty() { "hint" } else { value }, reference.theme.text) }
+            }
+            f.sparkline(area, samples)
+            reference.text(area, "▁▂▃▄▅▆▇█", reference.theme.accent)
+            assert f.matches(reference)
+            let n = f.screen.present(rev)
+            assert n == reference.screen.present(rev)
+            if rev == 2 { assert n == 0 }
+        }
+    }
+}
+
+test "sparkline clips each block independently in every width mode" {
+    let methods: Vec<ui.tokens.WidthMethod> = [.Unicode, .UnicodeWide, .NoZwj, .Wcwidth]
+    let samples: Vec<u64> = [0, 15, 30, 45, 60, 75, 90, 101]
+    for method in methods {
+        let f = Frame.new(8, 1)
+        let reference = Frame.new(8, 1)
+        f.screen.grid.width_method = method
+        reference.screen.grid.width_method = method
+        f.sparkline(f.area(), samples)
+        for x in 0u64..8 {
+            reference.text(Rect { x, w: 1, h: 1 }, std.text.from_scalar(9601 + x.to_u32()), reference.theme.accent)
+        }
+        assert f.matches(reference)
+    }
+}

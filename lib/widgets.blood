@@ -99,7 +99,12 @@ pub fn Frame.sparkline(mut f: Frame, r: Rect, samples: Vec<u64>) {
     let i = 0u64
     while i < n {
         let level = smaller(samples[samples.len() - n + i], 100) * 7 / 100
-        f.text(Rect { x: r.x + i, w: 1, ..r }, std.text.from_scalar(9601 + level.to_u32()), f.theme.accent)
+        let scalar = 9601 + level.to_u32()
+        if f.screen.grid.width_method is .UnicodeWide {
+            f.text(Rect { x: r.x + i, w: 1, ..r }, std.text.from_scalar(scalar), f.theme.accent)
+        } else {
+            terminal.put_char(mut f.screen.grid, r.x + i, r.y, std.text.Char(scalar), f.theme.accent)
+        }
         i += 1
     }
 }
@@ -147,8 +152,17 @@ pub fn Frame.virtual_list<T: Lines>(mut f: Frame, id: u64, r: Rect, lines: T, to
 
 pub fn Frame.field(mut f: Frame, id: u64, r: Rect, value: str, hint: str) {
     let active = f.register(id, r)
-    let label = if active { "$value▏" } else if value.is_empty() { hint.clone() } else { value.clone() }
-    f.text(r, label, if active { f.theme.active } else { f.theme.text })
+    if !active {
+        f.text(r, if value.is_empty() { hint } else { value }, f.theme.text)
+        return
+    }
+    // Keep Unicode clusters intact when the cursor could join the last scalar.
+    let bytes: [u8] = value
+    if value.len() > r.w && std.bytes.is_ascii(bytes[0..r.w + 1]) {
+        f.text(r, value, f.theme.active)
+    } else {
+        f.text(r, "$value▏", f.theme.active)
+    }
 }
 
 pub fn Input.edit(e: Input, id: u64, mut value: str) -> bool {

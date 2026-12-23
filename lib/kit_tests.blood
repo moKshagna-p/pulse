@@ -111,3 +111,35 @@ test "dense command ranks preserve input order within each score" {
         assert hits[i] == 2 * i + 1 && hits[i + 150] == 2 * i
     }
 }
+
+test "variable height lookup skips zero runs and unused capacity after growth" {
+    let list = VList.new(16)
+    for i in 0u64..130 {
+        assert list.push((i % 5).to_i64())
+        if i % 3 == 0 { assert list.prepend(0) }
+    }
+    assert list.pop()
+    assert list.set_height(0, 3)
+    let top = 0i64
+    for row in 0u64..list.len() {
+        let height = list.height(row)
+        for y in top..top + height {
+            list.scroll_to(y, 1)
+            let range = list.visible_range(1, 0)
+            assert range.first == row && range.end == row + 1 && range.first_y == top
+            assert list.seek(y) == Seek { row, top }
+        }
+        top += height
+    }
+    assert list.seek(top).row == list.len()
+}
+
+test "variable height lookup stays exact at the maximum total" {
+    let list = VList.new(16)
+    let max = 9223372036854775807i64
+    assert list.push(max - 2)
+    assert list.push(0)
+    assert list.push(2)
+    assert !list.push(1)
+    assert list.seek(max - 1) == Seek { row: 2, top: max - 2 }
+}

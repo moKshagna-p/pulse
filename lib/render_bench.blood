@@ -1,0 +1,31 @@
+namespace pulse
+
+pub fn bench_form_redraw(mut b: std.perf.Bencher) -> u64 {
+    let f = Frame.new(80, 24)
+    let samples: Vec<u64> = [0, 16, 34, 45, 63, 78, 94, 100]
+    let sum = 0u64
+    while b.step() {
+        f.begin()
+        let body = f.area()
+        for i in 1u64..13 {
+            f.field(i, body.rows(1), "service/production/gateway", "Name")
+            f.sparkline(body.rows(1), samples)
+        }
+        sum = sum.wrapping_add(terminal.cell(f.screen.grid, 7, 23).a)
+    }
+    sum
+}
+
+pub fn bench_sparse_scroll(mut b: std.perf.Bencher) -> u64 {
+    let list = VList.new(16)
+    for i in 0u64..70000 { let _ = list.push((i % 4).to_i64()) }
+    let sum = 0u64
+    let y = 0i64
+    while b.step() {
+        y = (y + 1) % 105000
+        list.scroll_to(y, 24)
+        let range = list.visible_range(24, 0)
+        sum = sum.wrapping_add(range.first + range.end + range.first_y.to_u64())
+    }
+    sum
+}
