@@ -33,13 +33,15 @@ fn row(mut out: std.bytes.Bytes, line: str, width: u64) {
         let high = std.simd.u8x32.splat(127u8)
         // Overlap the last block so even a short tail is checked before copying.
         loop {
-            let block = std.simd.u8x32.load(bytes, i)
-            if ((block < low) | (block >= high)).bitmask() != 0 { break }
-            if i == end - 32 {
+            let last = smaller(i + 32, end - 32)
+            let a = std.simd.u8x32.load(bytes, i)
+            let b = std.simd.u8x32.load(bytes, last)
+            if ((a < low) | (a >= high) | (b < low) | (b >= high)).any() { break }
+            if last == end - 32 {
                 out.push_bytes(bytes[0..end])
                 return
             }
-            i = if end - i < 64 { end - 32 } else { i + 32 }
+            i = smaller(i + 64, end - 32)
         }
         i = 0
     }
@@ -114,8 +116,11 @@ test "page and jump with a partial final page" {
 test "ASCII page output matches bytewise clipping across vector boundaries" {
     let block = "0123456789abcdef0123456789abcdef"
     let cases: Vec<str> = ["$block$block$block", "\x1b$block$block", "$block\x7f$block", "$block$block中", "$block\t"]
+    cases.push("$block$block$block$block$block")
+    cases.push("$block$block\x1b$block$block")
+    cases.push("$block$block$block$block\x7f")
     for line in cases {
-        for width in 0u64..98 {
+        for width in 0u64..(line.len() + 2) {
             let expected = std.bytes.Bytes.new()
             let actual = std.bytes.Bytes.new()
             let i = 0u64
