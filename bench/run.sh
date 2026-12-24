@@ -4,11 +4,12 @@ cd "$(dirname "$0")/.."
 if ! command -v blood >/dev/null 2>&1; then
     export PATH="$PATH:$PWD/../.codex/blood/bin"
 fi
-if [ "${1:-}" = "--fzf-native" ]; then
+if [ "${1:-}" = "--fzf-native" ] || [ "${1:-}" = "--fzf-scan" ]; then
     upstream=$(command -v fzf) || { echo "Install fzf to run the benchmark" >&2; exit 1; }
     "$upstream" --version
     mkdir -p examples/fzf/bin
     blood build finder.main --release -o examples/fzf/bin/native
+    if [ "$1" = "--fzf-scan" ]; then exec python3 bench/scan.py examples/fzf/bin/native "$upstream"; fi
     exec uv run bench/run.py --fzf-native examples/fzf/bin/native "$upstream"
 fi
 if [ "${1:-}" = "--fzf-full" ]; then
