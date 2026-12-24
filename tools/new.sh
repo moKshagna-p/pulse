@@ -13,7 +13,7 @@ mkdir "$dest"
 mkdir "$dest/lib" "$dest/app"
 (
     cd "$root/lib"
-    cp LICENSE-Blood "$dest/lib/"
+    cp LICENSE-Blood "$root/LICENSE" "$dest/lib/"
     find . -type f -name '*.blood' | while IFS= read -r file; do
         mkdir -p "$dest/lib/${file%/*}"
         cp "$file" "$dest/lib/$file"

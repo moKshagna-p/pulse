@@ -109,4 +109,6 @@ To compare two local builds, run `bench/run.sh --perf --save /tmp/pulse-before.j
 
 See [performance comparisons and reproduction commands](bench/README.md) for CPU time, frame latency and output size across Pulse, Blood TUI, Ratatui and Bubble Tea. Compare the [Pulse filter CLI with bfzf](bench/README.md#pulse-vs-bfzf) using `bench/run.sh --bfzf`.
 
-Some library components are adapted from Blood. See [the upstream license](lib/LICENSE-Blood) and attribution in the source files.
+## License
+
+Pulse is available under the [MIT License](LICENSE). Some library components are adapted from [Blood](lib/LICENSE-Blood), and the finder example ports code from [fzf](examples/fzf/LICENSE-fzf). Both are also MIT licensed.
