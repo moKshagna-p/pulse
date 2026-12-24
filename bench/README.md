@@ -20,26 +20,26 @@ The [expected screens](ops.py) are generated independently of the renderers. The
 
 ## Results
 
-Measured on 2026-12-23 on an Apple M3 running macOS 27.2.1, arm64. The two invocations used [9813221](https://github.com/moKshagna-p/pulse/commit/9813221) and [d8e80a1](https://github.com/moKshagna-p/pulse/commit/d8e80a1). The changes between them added an example and expanded CLI help. The dashboard renderers and harness were unchanged.
+Measured on 2026-12-24 on an Apple M3 running macOS 27.2.1, arm64, on battery power. Both invocations used [5aba2f9](https://github.com/moKshagna-p/pulse/commit/5aba2f9) plus then-uncommitted work: the library files regrouped into folders, and the gallery, slider and layout changes.
 
-Each pair shows **first run / second run**. Each value is the median of four rounds. CPU is child process user plus system time per action. Frame p95 is the 95th percentile within each round. Bytes are the mean PTY output per action and were identical across the two runs for each configuration. Lower values indicate less work, delay or output.
+Each pair shows **first run / second run**. Each value is the median of four rounds. CPU is child process user plus system time per action. Frame p95 is the 95th percentile within each round. Bytes are the mean PTY output per action and were identical across the two runs. Memory is resident size after the last key. First frame runs from process fork to the first complete screen. Lower is better in every column. The cards in the [main README](../README.md) average the two runs for the 200×50 dashboard.
 
-| Workload | Implementation | CPU µs/action | Frame p95 µs | Bytes/action |
-| --- | --- | ---: | ---: | ---: |
-| Dashboard 80×24 | Pulse | 38.64 / 56.42 | 99.21 / 142.21 | 362.82 |
-| | Blood TUI | 47.93 / 77.83 | 80.08 / 115.88 | 397.15 |
-| | Ratatui | 132.89 / 148.16 | 211.15 / 201.54 | 534.40 |
-| | Bubble Tea | 668.14 / 931.45 | 7898.08 / 7488.25 | 374.48 |
-| Dashboard 200×50 | Pulse | 53.73 / 57.61 | 97.46 / 108.88 | 759.96 |
-| | Blood TUI | 82.70 / 86.92 | 119.56 / 131.92 | 803.33 |
-| | Ratatui | 255.91 / 259.09 | 288.69 / 290.73 | 1218.52 |
-| | Bubble Tea | 821.11 / 811.17 | 6433.90 / 6359.88 | 873.48 |
-| Help 80×24 | Pulse | 43.44 / 31.24 | 94.88 / 58.31 | 341.00 |
-| | Blood TUI | 36.80 / 57.66 | 49.77 / 74.33 | 403.00 |
-| | Ratatui | 117.01 / 143.11 | 170.44 / 193.71 | 504.00 |
-| | Bubble Tea | 523.61 / 828.36 | 7948.52 / 7519.02 | 345.50 |
+| Workload | Implementation | CPU µs/action | Frame p95 µs | Bytes/action | Memory MiB | First frame ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dashboard 80×24 | Pulse | 39.31 / 38.63 | 71.56 / 64.90 | 362.82 | 2.80 / 2.80 | 9.34 / 10.15 |
+| | Blood TUI | 64.76 / 61.52 | 100.04 / 90.85 | 397.15 | 2.70 / 2.70 | 10.55 / 6.46 |
+| | Ratatui | 138.93 / 158.81 | 186.60 / 198.23 | 566.77 | 2.94 / 2.92 | 6.99 / 8.03 |
+| | Bubble Tea | 635.37 / 684.64 | 7732.81 / 7862.21 | 400.07 | 13.79 / 13.91 | 18.03 / 18.42 |
+| Dashboard 200×50 | Pulse | 47.90 / 47.90 | 93.98 / 92.17 | 759.96 | 3.05 / 3.05 | 5.44 / 5.80 |
+| | Blood TUI | 80.75 / 80.77 | 117.15 / 117.98 | 803.33 | 3.01 / 3.01 | 4.11 / 4.21 |
+| | Ratatui | 250.82 / 252.96 | 284.31 / 281.48 | 1250.88 | 3.70 / 3.70 | 4.56 / 4.64 |
+| | Bubble Tea | 800.65 / 800.74 | 6334.94 / 6352.79 | 899.07 | 16.59 / 16.71 | 15.75 / 15.85 |
+| Help 80×24 | Pulse | 26.07 / 23.76 | 49.62 / 40.96 | 341.00 | 2.80 / 2.80 | 8.41 / 7.67 |
+| | Blood TUI | 51.04 / 50.48 | 70.96 / 92.25 | 403.00 | 2.70 / 2.69 | 6.53 / 6.52 |
+| | Ratatui | 125.09 / 121.03 | 157.50 / 181.31 | 544.00 | 2.89 / 2.95 | 6.35 / 5.16 |
+| | Bubble Tea | 585.15 / 541.21 | 7639.31 / 7798.56 | 393.50 | 13.33 / 13.09 | 17.05 / 16.59 |
 
-Pulse used the least CPU for both dashboard sizes in both runs. Blood TUI had lower p95 latency at 80×24. The help overlay changed winners between runs, so use repeated measurements on your own hardware before drawing conclusions.
+Pulse used the least CPU, had the lowest p95 latency and wrote the fewest bytes in all three workloads, in both runs. Blood TUI used 1–4% less memory. Pulse was slower than Ratatui to its first frame in every workload, and slower than Blood TUI in all but one of the six comparisons. First-frame times vary widely between runs, so repeat them on your own hardware before drawing conclusions.
 
 These results cover the implementations below. Scheduling, terminal size, renderer strategy and frame pacing affect the measurements. In particular, Bubble Tea's 120 FPS setting can defer output until the next frame even when CPU use is low.
 
@@ -48,6 +48,33 @@ These results cover the implementations below. Scheduling, terminal size, render
 | [Pulse](../viewer/ops.blood) and [Blood TUI](official/ops.blood) | Blood 0.0.19, [locked dependencies](../package.lock), [shared model](../examples/ops/model.blood) |
 | [Ratatui](rat/src/ops.rs) | Ratatui 0.30.2, rustc 1.94.1, [Cargo.lock](rat/Cargo.lock) |
 | [Bubble Tea](tea/ops.go) | Bubble Tea v2.4.1, Go 1.27.1, [120 FPS](tea/main.go) |
+
+## Pulse finder vs fzf
+
+With fzf 0.71.0 on your PATH, run the [interactive comparison](finder.py) from the repository root.
+
+```sh
+bench/run.sh --fzf-native
+```
+
+The [finder example](../examples/finder/main.blood) is a port of fzf to Blood and Pulse. Both programs load 50,000 paths and replay the same keys. The harness takes the expected ranking from `fzf --filter`, then checks the text of every screen and the final selection.
+
+Measured on 2026-12-24 with Pulse [e7110b5](https://github.com/moKshagna-p/pulse/commit/e7110b5) on an Apple M3 running macOS 27.2.1, arm64, on battery power. Each pair shows **first run / second run**. Each value is the median of six launches. Frame times run from the keypress to the PTY read that completes the expected screen. Startup includes loading the paths. The cards in the [main README](../README.md) average the two runs. Lower is better in every column.
+
+| Workload | Program | CPU µs/action | Frame p50 µs | Frame p95 µs | Bytes/action | Memory MiB | Startup ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fuzzy search | Pulse | 1795.40 / 1771.73 | 123.85 / 123.61 | 1047.40 / 967.54 | 427.10 / 427.10 | 17.81 / 17.92 | 5.57 / 5.48 |
+| | fzf | 4351.77 / 4353.08 | 697.12 / 684.18 | 2780.54 / 2679.04 | 3275.31 / 3274.40 | 44.39 / 44.17 | 21.28 / 21.08 |
+| Scroll and select | Pulse | 662.35 / 663.08 | 20.44 / 20.58 | 28.85 / 30.21 | 144.53 / 144.53 | 12.19 / 12.23 | 5.57 / 5.58 |
+| | fzf | 249.05 / 257.91 | 91.77 / 91.50 | 284.77 / 298.00 | 1156.46 / 1156.46 | 19.73 / 19.83 | 21.29 / 21.12 |
+| Live preview | Pulse | 1948.43 / 1961.57 | 2339.18 / 2346.71 | 2597.92 / 2602.19 | 180.29 / 180.29 | 9.47 / 9.47 | 7.55 / 7.56 |
+| | fzf | 569.57 / 564.97 | 2803.63 / 2809.65 | 3176.75 / 3149.15 | 2412.79 / 2412.79 | 17.27 / 17.15 | 24.35 / 24.01 |
+
+The Pulse finder finished frames sooner, started faster, used less memory and wrote fewer bytes in every workload. It also used less CPU while searching. fzf used less CPU when scrolling and previewing.
+
+Both programs get the same options, input file, terminal size and keys, and either may use every core. The order alternates between launches. Half of the search keys are backspaces, which Pulse answers from saved results. Counting only the typed letters, a separate check over five launches gave a p95 of 1.20 ms for Pulse and 3.25 ms for fzf. fzf is still quicker on some single keys, such as a second letter that leaves the visible rows unchanged.
+
+The rankings match on these paths. On other inputs the port can order results differently from fzf, because it scores repeats of the query's first letter differently.
 
 ## Pulse vs bfzf
 
