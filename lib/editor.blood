@@ -1,7 +1,6 @@
 // Adapted from anomalyco/blood 2d107f13 pkg/tui/input.blood. Copyright (c) 2026 Anomaly. See LICENSE-Blood.
 /// Grapheme-aware single-line and multi-line text input backed by `ui.doc.Document`.
-/// Keeps a cached text mirror in sync with the document revision so frame rendering never
-/// allocates on unchanged text.
+/// Cursor movement and scrolling keep a revision-checked text mirror for subsequent draws.
 namespace pulse
 
 /// Decoded terminal key event passed to `TextInputState.handle_key`.
@@ -164,6 +163,14 @@ priv fn input_action(ok: bool) -> InputAction {
     if ok { InputAction.Changed } else { InputAction.None }
 }
 
+priv fn finish_edit(mut s: TextInputState, delta: ui.doc.EditDelta) {
+    let end = delta.at + delta.inserted_len
+    // The document end is always a grapheme boundary, even after a joining splice.
+    if !s.cache_valid && end == s.doc.len() { s.caret_pos = end; return }
+    sync_cache(mut s)
+    s.caret_pos = ui.doc.boundary(s.cache, end, ui.doc.Edge.After)
+}
+
 /// Applies a replacement over `start..end`, then moves the caret to the insertion end.
 priv fn input_replace(mut s: TextInputState, start: u64, end: u64, text: str) -> bool {
     s.last_edit = .None
@@ -173,9 +180,7 @@ priv fn input_replace(mut s: TextInputState, start: u64, end: u64, text: str) ->
     let edit = ui.doc.Edit.Replace { selection: sel, text: move stored }
     match s.doc.apply(rev, edit) {
         .Some(delta) => {
-            s.cache_valid = false
-            sync_cache(mut s)
-            s.caret_pos = ui.doc.boundary(s.cache, delta.at + delta.inserted_len, ui.doc.Edge.After)
+            finish_edit(mut s, delta)
             s.last_edit = .Some(InputEdit { kind: EditKind.Replace, delta })
             true
         },
@@ -190,9 +195,7 @@ priv fn step_history(mut s: TextInputState, redo: bool) -> bool {
     let edit = if redo { ui.doc.Edit.Redo } else { ui.doc.Edit.Undo }
     match s.doc.apply(rev, edit) {
         .Some(delta) => {
-            s.cache_valid = false
-            sync_cache(mut s)
-            s.caret_pos = ui.doc.boundary(s.cache, delta.at + delta.inserted_len, ui.doc.Edge.After)
+            finish_edit(mut s, delta)
             s.last_edit = .Some(InputEdit { kind: if redo { EditKind.Redo } else { EditKind.Undo }, delta })
             true
         },
@@ -398,22 +401,17 @@ priv fn move_vertical(mut s: TextInputState, up: bool) -> bool {
     }
 }
 
-/// Deletes the grapheme cluster before the caret.
+// Document.apply expands a nonempty byte range to whole graphemes.
 priv fn backspace(mut s: TextInputState) -> bool {
-    sync_cache(mut s)
-    let p = clamp_offset(s.cache, s.caret_pos)
+    let p = s.caret_pos
     if p == 0 { s.last_edit = .None; return false }
-    let q = std.text.prev_grapheme(s.cache, p)
-    input_replace(mut s, q, p, "")
+    input_replace(mut s, p - 1, p, "")
 }
 
-/// Deletes the grapheme cluster after the caret.
 priv fn delete_forward(mut s: TextInputState) -> bool {
-    sync_cache(mut s)
-    let p = clamp_offset(s.cache, s.caret_pos)
-    if p >= s.cache.len() { return input_replace(mut s, p, p, "") }
-    let q = std.text.next_grapheme(s.cache, p)
-    input_replace(mut s, p, q, "")
+    let p = s.caret_pos
+    if p == s.doc.len() { s.last_edit = .None; return false }
+    input_replace(mut s, p, p + 1, "")
 }
 
 /// Kills from the caret to the end of the line content (preserving CRLF/LF), or deletes the entire
@@ -713,21 +711,25 @@ fn Frame.editor_text(mut f: Frame, area: Rect, s: TextInputState, text: str, foc
     let row = 0u64
     let top = s.scroll_y.to_u64()
     let sx = s.scroll_x.to_u64()
-    terminal.push_clip(mut f.screen.grid, terminal.rect(area.x,area.y,area.w,area.h))
-    defer terminal.pop_clip(mut f.screen.grid)
-    while at < text.len() && row < top + area.h {
-        let start = at
-        let end = std.bytes.next_line(text, mut at)
-        if row >= top {
-            let line = text[start..end]
-            let hazard = terminal.has_term_hazard(line)
-            let clean = if hazard { terminal.sanitize_visible(line) } else { "" }
-            let _end = terminal.put_str_signed(mut f.screen.grid, area.x.to_i64() - sx.to_i64(), (area.y + row - top).to_i64(), if hazard { clean } else { line }, f.theme.text)
+    if !s.multiline && sx == 0 {
+        f.text(area, text, f.theme.text)
+    } else {
+        terminal.push_clip(mut f.screen.grid, terminal.rect(area.x,area.y,area.w,area.h))
+        defer terminal.pop_clip(mut f.screen.grid)
+        while at < text.len() && row < top + area.h {
+            let start = at
+            let end = std.bytes.next_line(text, mut at)
+            if row >= top {
+                let line = text[start..end]
+                let hazard = terminal.has_term_hazard(line)
+                let clean = if hazard { terminal.sanitize_visible(line) } else { "" }
+                let _end = terminal.put_str_signed(mut f.screen.grid, area.x.to_i64() - sx.to_i64(), (area.y + row - top).to_i64(), if hazard { clean } else { line }, f.theme.text)
+            }
+            row += 1
         }
-        row += 1
     }
     if focused {
-        let (x,y) = caret_coords(text, s.caret_pos, s.width_method)
+        let (x,y) = caret_coords(text, s.caret_pos, f.screen.grid.width_method)
         if x >= sx && x - sx < area.w && y >= top && y - top < area.h {
             terminal.set_cursor(mut f.screen.grid, area.x + x - sx, area.y + y - top, true)
         }
@@ -737,8 +739,16 @@ fn Frame.editor_text(mut f: Frame, area: Rect, s: TextInputState, text: str, foc
 pub fn Frame.text_input(mut f: Frame, id: u64, area: Rect, s: TextInputState, placeholder: str) {
     let r = f.visible(area)
     if r.w == 0 || r.h == 0 { return }
+    f.clear_area(r)
     let focused = f.register(id, r)
     if s.is_empty() { f.text(r, placeholder, f.theme.muted) }
     if s.cache_valid && s.cache_rev == s.rev() { f.editor_text(r, s, s.cache, focused) }
-    else { f.editor_text(r, s, s.text(), focused) }
+    else {
+        // Direct draws can precede the first scroll or cursor update.
+        let text = std.mem.replace(mut f.editor_scratch, "")
+        text.clear()
+        s.doc.push_text(mut text)
+        f.editor_text(r, s, text, focused)
+        f.editor_scratch = move text
+    }
 }

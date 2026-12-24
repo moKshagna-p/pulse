@@ -169,7 +169,7 @@ pub fn Input.edit(e: Input, id: u64, mut value: str) -> bool {
     if !e.targets(id) || (e.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0 { return false }
     if e.key == terminal.KEY_BACKSPACE {
         if value.is_empty() { return false }
-        value = value[0..value.floor_char_boundary(value.len() - 1)].clone()
+        value = value[0..std.text.prev_grapheme(value, value.len())].clone()
         return true
     }
     if e.key >= 32 && e.key != 127 && (e.key < 57344 || e.key > 63743) && e.key <= 0x10ffff && !terminal.is_term_hazard(e.key) {

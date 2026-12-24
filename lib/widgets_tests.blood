@@ -272,3 +272,66 @@ test "sparkline clips each block independently in every width mode" {
         assert f.matches(reference)
     }
 }
+
+test "incremental cursor transitions match full frames and terminal bytes" {
+    let patch = Frame.new(8, 2)
+    let fresh = Frame.new(8, 2)
+    for rev in 1u64..6 {
+        patch.begin_incremental()
+        fresh.begin()
+        if rev != 4 {
+            terminal.set_cursor(mut fresh.screen.grid, rev, rev % 2, true)
+            assert !patch.matches(fresh)
+            terminal.set_cursor(mut patch.screen.grid, rev - 1, rev % 2, true)
+            assert !patch.matches(fresh)
+            terminal.set_cursor(mut patch.screen.grid, rev, 1 - rev % 2, true)
+            assert !patch.matches(fresh)
+            terminal.set_cursor(mut patch.screen.grid, rev, rev % 2, true)
+        } else {
+            terminal.set_cursor(mut fresh.screen.grid, 0, 0, false)
+        }
+        assert patch.matches(fresh)
+        assert patch.screen.present(rev) == fresh.screen.present(rev)
+        assert patch.screen.out.to_str()? == fresh.screen.out.to_str()?
+    }
+}
+
+test "incremental editor clears old text and placeholder tails" {
+    let patch = Frame.new(12, 2)
+    let fresh = Frame.new(12, 2)
+    let input = TextInputState.multiline()
+    let values: Vec<str> = ["long text\nsecond", "中", "", "x"]
+    let rev = 0u64
+    for value in values {
+        input.set_text(value.clone())
+        patch.begin_incremental()
+        fresh.begin()
+        patch.text_input(1, patch.area(), input, "Search")
+        fresh.text_input(1, fresh.area(), input, "Search")
+        assert patch.matches(fresh)
+        rev += 1
+        assert patch.screen.present(rev) == fresh.screen.present(rev)
+        assert patch.screen.out.to_str()? == fresh.screen.out.to_str()?
+    }
+}
+
+test "compact fields delete one extended grapheme per backspace" {
+    let back = Input { target: 1, key: terminal.KEY_BACKSPACE }
+    let clusters: Vec<str> = ["é", "🇮🇳", "👩🏽‍💻", "क्ष", "한"]
+    for cluster in clusters {
+        let value = "東$cluster"
+        assert back.edit(1, mut value)
+        assert value == "東"
+    }
+}
+
+test "editor caret follows rendered unjoined emoji width and clips at the edge" {
+    let input = TextInputState.single_line().with_text("👩‍💻")
+    let f = Frame.new(5, 1)
+    f.screen.grid.width_method = .NoZwj
+    f.text_input(1, f.area(), input, "")
+    assert f.screen.grid.cursor_col == 4
+    f.begin_incremental()
+    f.text_input(1, Rect { w: 4, h: 1 }, input, "")
+    assert !f.screen.grid.cursor_visible
+}
