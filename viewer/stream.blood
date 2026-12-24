@@ -60,9 +60,9 @@ priv fn Feed.read_file(mut input: Feed, mut s: Logs) -> bool needs { std.os.Libc
     true
 }
 
-fn stream(mut h: terminal.Host, mut s: Logs) -> u8 needs { std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn stream(mut h: terminal.Host, mut s: Logs) -> u8 needs { std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = h.size()
-    let f = pulse.Frame.new(size.ws_col, size.ws_row)
+    let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
     let buf: [u8; 4096] = [0u8; 4096]
     let rev = 0u64
     let input = Feed {}

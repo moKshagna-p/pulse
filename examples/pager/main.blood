@@ -54,7 +54,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     }
     let state = Pager { lines: pulse.TextLines.new(std.sys.Fs.read_text(args[0])?) }
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-        return pulse.run_full(mut state, draw, update)
+        return pulse.run_full(mut state, draw, update, .Some(terminal.caps_from_env()))
     }
 }
 

@@ -29,6 +29,7 @@ pub struct Frame {
     pub focus: u64 = 0
     capture: u64 = 0
     targets: Vec<Target>
+    editor_scratch: str = ""
     overlay: Rect = Rect {}
     return_focus: u64 = 0
 }
@@ -37,14 +38,22 @@ pub fn Frame.new(w: u16, h: u16) -> Frame {
     Frame { screen: terminal.Screen.new(terminal.Look { theme: .Dark, depth: .Truecolor }, w, h), targets: [] }
 }
 
+/// Use detected capabilities for live output and a stable truecolor screen for headless draws.
+pub fn Frame.from_caps(w: u16, h: u16, caps: terminal.Caps) -> Frame {
+    Frame { screen: terminal.Screen.from_caps(caps, .Dark, w, h), targets: [] }
+}
+
 pub fn Frame.area(f: Frame) -> Rect {
     Rect { w: f.screen.cols.to_u64(), h: f.screen.rows.to_u64() }
 }
 
-/// Headless comparison of styled cells, focus and ordered hit targets before presentation.
+/// Headless comparison of styled cells, visible cursor, focus and ordered hit targets before presentation.
 pub fn Frame.matches(f: Frame, other: Frame) -> bool {
     let area = f.area()
     if area != other.area() || f.focus != other.focus || f.targets.len() != other.targets.len() { return false }
+    if f.screen.grid.cursor_visible != other.screen.grid.cursor_visible { return false }
+    if f.screen.grid.cursor_visible && (f.screen.grid.cursor_col != other.screen.grid.cursor_col ||
+        f.screen.grid.cursor_row != other.screen.grid.cursor_row) { return false }
     for i in 0u64..f.targets.len() {
         if f.targets[i] != other.targets[i] { return false }
     }
@@ -152,9 +161,9 @@ fn Input.actionable(e: Input) -> bool {
     e.key != 0 || e.click || e.drag || e.resize
 }
 
-fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll, caps: Option<terminal.Caps>) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = host.size()
-    let f = Frame.new(size.ws_col, size.ws_row)
+    let f = if caps is .Some(c) { Frame.from_caps(size.ws_col, size.ws_row, c) } else { Frame.new(size.ws_col, size.ws_row) }
     let buf: [u8; 4096] = [0u8; 4096]
     let rev = 0u64
     let deadline = 0u64
@@ -222,26 +231,26 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
 }
 
 /// Compatibility entry point for draw callbacks that expect a blank frame every time.
-pub fn run_full<S>(mut state: S, draw: (S, mut Frame) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    session(false, mut state, { mut s, mut f, _full => draw(s, mut f) }, update, { mut _s => Poll.Idle })
+pub fn run_full<S>(mut state: S, draw: (S, mut Frame) -> (), update: (mut S, move Input) -> bool, caps: Option<terminal.Caps> = .None) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    session(false, mut state, { mut s, mut f, _full => draw(s, mut f) }, update, { mut _s => Poll.Idle }, caps)
 }
 
 /// On full passes paint the whole view. Otherwise repaint changed cells and
 /// re-register all targets and the cursor. Call f.begin() and repaint everything
 /// on app layout or theme changes. Resize, terminal reports and focus repair
 /// automatically trigger a full pass.
-pub fn run<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    session(true, mut state, draw, update, { mut _s => Poll.Idle })
+pub fn run<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, caps: Option<terminal.Caps> = .None) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    session(true, mut state, draw, update, { mut _s => Poll.Idle }, caps)
 }
 
 /// Alias retained for applications that opted into incremental rendering.
-pub fn run_incremental<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    run(mut state, draw, update)
+pub fn run_incremental<S>(mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, caps: Option<terminal.Caps> = .None) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    run(mut state, draw, update, caps)
 }
 
-fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn session<S>(incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll, caps: Option<terminal.Caps>) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
-    let result = if host.is_tty() { drive(mut host, incremental, mut state, draw, update, poll) } else { 2u8 }
+    let result = if host.is_tty() { drive(mut host, incremental, mut state, draw, update, poll, caps) } else { 2u8 }
     let status = terminal.Host.close(move host)
     if status != 0 { return 1 }
     result
@@ -300,4 +309,24 @@ test "inspector shows clipped targets without stealing focus" {
     assert terminal.cell_text(f.screen.grid, 1, 1) == "7"
     assert terminal.cell_text(f.screen.grid, 10, 1) == "3"
     assert f.focus == 7 && f.targets.len() == 1
+}
+test "live frames honor monochrome, glyph and width capabilities" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("COLORTERM", "truecolor")
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        std.sys.Env.Test.set("BLOOD_TERM_GLYPHS", "ascii")
+        std.sys.Env.Test.set("BLOOD_TERM_NOZWJ", "1")
+        let f = Frame.from_caps(16, 2, terminal.caps_from_env())
+        assert f.screen.look.depth == .Mono
+        assert f.screen.grid.glyphs == .Ascii
+        assert f.screen.grid.width_method == .NoZwj
+        f.text(f.area(), "visible", terminal.style_fg(terminal.rgb(10, 20, 30)))
+        assert f.screen.present(1) > 0
+        let out = f.screen.out.to_str()?
+        assert out.contains("visible") && !out.contains("38;2")
+        std.sys.Env.Test.unset("NO_COLOR")
+        let color = Frame.from_caps(16, 2, terminal.caps_from_env())
+        assert color.screen.look.depth == .Truecolor
+    }
 }

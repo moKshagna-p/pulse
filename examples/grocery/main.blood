@@ -28,10 +28,10 @@ fn update(mut list: pulse.Checklist<Vec<str>>, move e: pulse.Input) -> bool {
     true
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Env } {
     let list = groceries()
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-        return pulse.run(mut list, draw, update)
+        return pulse.run(mut list, draw, update, .Some(terminal.caps_from_env()))
     }
 }
 

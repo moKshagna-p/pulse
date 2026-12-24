@@ -87,7 +87,7 @@ fn capture(script: str, s: Finder, expand: bool) -> Option<str> needs { std.sys.
     }
 }
 
-fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let preview: Option<std.sys.IoChild> = .None
     let reload: Option<std.sys.IoChild> = .None
     let result = run_ui(mut h, mut s, stream, mut preview, mut reload)
@@ -96,9 +96,9 @@ fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { 
     result
 }
 
-fn run_ui(mut h: terminal.Host, mut s: Finder, stream: bool, mut preview: Option<std.sys.IoChild>, mut reload: Option<std.sys.IoChild>) -> u8 needs { std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run_ui(mut h: terminal.Host, mut s: Finder, stream: bool, mut preview: Option<std.sys.IoChild>, mut reload: Option<std.sys.IoChild>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = h.size()
-    let f = pulse.Frame.new(size.ws_col, size.ws_row)
+    let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
     let buf: [u8; 4096] = [0u8; 4096]
     let rev = 0u64
     let last = std.u64.MAX

@@ -25,10 +25,10 @@ fn update(mut steps: pulse.Checklist<Vec<str>>, move e: pulse.Input) -> bool {
     e.key != 'q'
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Env } {
     let steps = checklist()
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-        return pulse.run(mut steps, draw, update)
+        return pulse.run(mut steps, draw, update, .Some(terminal.caps_from_env()))
     }
 }
 

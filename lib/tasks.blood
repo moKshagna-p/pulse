@@ -60,7 +60,7 @@ fn receive<S, M: std.Portable>(mut state: S, replies: std.sync.Channel<Envelope<
 
 /// Provide std.tasks.PoolTasks for concurrent execution. One worker, one queued replacement, latest request wins. Completion is
 /// checked every 4 ms while active, independently of application ticks.
-pub fn run_tasks<S, M: std.Portable, Q: Job<M> + std.Portable>(move initial: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> Action<Q>, message: (mut S, move M) -> ()) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+pub fn run_tasks<S, M: std.Portable, Q: Job<M> + std.Portable>(move initial: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> Action<Q>, message: (mut S, move M) -> (), caps: Option<terminal.Caps> = .None) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let requests = std.sync.Channel.new<Envelope<Q>>(1)
     let replies = std.sync.Channel.new<Envelope<M>>(1)
     let current = std.sync.Atomic.new<u64>(0)
@@ -69,7 +69,7 @@ pub fn run_tasks<S, M: std.Portable, Q: Job<M> + std.Portable>(move initial: S, 
         let task = fork { worker<M, Q>(requests, replies, current) }
         let result = session(true, mut state, draw,
             { mut s, move e => dispatch(update(mut s, move e), requests, current) },
-            { mut s => receive(mut s, replies, current, message) })
+            { mut s => receive(mut s, replies, current, message) }, caps)
         current.store(0, .Release)
         requests.close()
         replies.close()
