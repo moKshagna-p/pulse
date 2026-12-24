@@ -11,7 +11,14 @@ case "$1" in
 esac
 mkdir "$dest"
 mkdir "$dest/lib" "$dest/app"
-cp "$root"/lib/*.blood "$root/lib/LICENSE-Blood" "$dest/lib/"
+(
+    cd "$root/lib"
+    cp LICENSE-Blood "$dest/lib/"
+    find . -type f -name '*.blood' | while IFS= read -r file; do
+        mkdir -p "$dest/lib/${file%/*}"
+        cp "$file" "$dest/lib/$file"
+    done
+)
 cp "$root"/examples/launch/*.blood "$dest/app/"
 cp "$root/.gitignore" "$dest/"
 printf '%s\n' 'Workspace { members: ["lib", "app"] }' > "$dest/workspace.blood"
