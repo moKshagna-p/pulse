@@ -203,7 +203,7 @@ test "greedy matching tightens the first span in either direction" {
     assert b.start == 5 && b.end == 7 && b.score == 62
 }
 
-fn score_for(query: str, line: str, backward: bool) -> Hit {
+priv fn score_for(query: str, line: str, backward: bool) -> Hit {
     let cols: Vec<Column> = []
     score(terms(query, Options {})[0], line, .Default, backward, mut cols)
 }
