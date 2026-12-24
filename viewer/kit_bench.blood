@@ -33,7 +33,7 @@ pub fn bench_palette_edit(mut b: std.perf.Bencher) -> u64 {
 }
 
 // Enforce a deterministic allocation ceiling in CI, independent of runner speed.
-@budget(max_heap_allocs: 3, max_buffer_copies: 0)
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn selection_frame(mut app: Kit, mut f: pulse.Frame) {
     let _running = kit_update(mut app, pulse.Input { key: 106, target: f.focus, area: f.area() })
     f.begin_incremental()

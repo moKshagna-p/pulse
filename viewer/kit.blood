@@ -8,6 +8,8 @@ struct Painted {
 }
 
 struct Kit {
+    sizes: Vec<u64> = []
+    cells: Vec<str> = ["", "", ""]
     previous: Painted = Painted {}
     tabs: Vec<pulse.TabItem> = [.{ label: "Jobs" }, .{ label: "Archive" }]
     hints: Vec<pulse.KeyHint> = [.{ key: "j/k", label: "move" }, .{ key: "s", label: "sort" }, .{ key: "t", label: "tab" }, .{ key: "n", label: "refresh" }, .{ key: "r", label: "reset" }, .{ key: "q", label: "quit" }]
@@ -71,19 +73,33 @@ fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
     let all = full || sorted || old.tick != s.tick || old.tab != s.tab || old.table.offset != s.table.offset
     let moved = old.table.selected != s.table.selected
     if all || moved || restore {
-        let sizes: Vec<u64> = if !small { pulse.table_widths(s.cols, card.w, 1) }
-            else if card.w >= 25 { [7, 8, 8] }
-            else if card.w >= 16 { [7, 8] }
-            else { [card.w] }
+        // Column definitions are fixed. Resize requests a full pass.
+        if full || s.sizes.is_empty() {
+            s.sizes = if !small { pulse.table_widths(s.cols, card.w, 1) }
+                else if card.w >= 25 { [7, 8, 8] }
+                else if card.w >= 16 { [7, 8] }
+                else { [card.w] }
+        }
         if !all && !restore {
             for i in [old.table.selected, s.table.selected] {
-                job_row(s, mut f, pulse.Rect { y: card.y + (i - first), h: 1, ..card }, sizes, i)
+                job_row(mut s, mut f, pulse.Rect { y: card.y + (i - first), h: 1, ..card }, i)
             }
         } else {
+            // Fixed columns leave the rest of each row untouched on data-only changes.
+            let width = s.sizes.len() - 1
+            for size in s.sizes { width += size }
+            if !full && !restore && !moved && width < card.w { card.w = width }
             for i in first..end {
                 let row = card.rows(1)
-                if !all && !moved && (row.y < dialog.y || row.y >= dialog.y + dialog.h) { continue }
-                job_row(s, mut f, row, sizes, i)
+                if !all && !moved {
+                    if row.y < dialog.y || row.y >= dialog.y + dialog.h { continue }
+                    // On wide screens the dialog can cover only the row background.
+                    if dialog.x >= row.x + width {
+                        f.data_row(pulse.Rect { x: dialog.x, w: dialog.w, ..row }, s.cols, s.sizes, [], i == s.table.selected, 1, .Raised)
+                        continue
+                    }
+                }
+                job_row(mut s, mut f, row, i)
             }
         }
     }
@@ -95,10 +111,13 @@ fn kit_draw(mut s: Kit, mut f: pulse.Frame, redraw: bool) {
     if s.confirm { f.confirm_dialog("Reset", "Reset this view?", 1, 2) }
 }
 
-fn job_row(s: Kit, mut f: pulse.Frame, row: pulse.Rect, sizes: Vec<u64>, i: u64) {
+fn job_row(mut s: Kit, mut f: pulse.Frame, row: pulse.Rect, i: u64) {
     let idx = if s.table.sort is .Some(sort) && sort.desc { 999 - i } else { i }
     let status = if s.tab == 1 { "Archived" } else if idx % 3 == 0 { "Ready" } else { "Running" }
-    f.data_row(row, s.cols, sizes, ["job-$idx", "${idx + s.tick} ms", status], i == s.table.selected, 1, .Raised)
+    s.cells[0] = "job-$idx"
+    s.cells[1] = "${idx + s.tick} ms"
+    s.cells[2] = status
+    f.data_row(row, s.cols, s.sizes, s.cells, i == s.table.selected, 1, .Raised)
 }
 
 fn kit_update(mut s: Kit, move e: pulse.Input) -> bool {
@@ -125,18 +144,20 @@ fn kit_update(mut s: Kit, move e: pulse.Input) -> bool {
 }
 
 test "incremental job console matches full redraw including styles and modal focus" {
-    let widths = [1u16, 17u16, 26u16, 59u16, 60u16, 80u16, 80u16, 80u16]
-    let heights = [1u16, 5u16, 8u16, 24u16, 11u16, 12u16, 24u16, 50u16]
-    for i in 0u64..8 {
+    let widths = [1u16, 17u16, 26u16, 59u16, 60u16, 80u16, 80u16, 80u16, 200u16]
+    let heights = [1u16, 5u16, 8u16, 24u16, 11u16, 12u16, 24u16, 50u16, 50u16]
+    for i in 0u64..widths.len() {
         let w = widths[i]
         let h = heights[i]
         let app = Kit {}
         let baseline = Kit {}
+        // Put the selected row beneath the dialog on the wide layout.
+        if w == 200 { app.table.selected = 20; baseline.table.selected = 20 }
         let patch = pulse.Frame.new(w, h)
         let reference = pulse.Frame.new(w, h)
         kit_draw(mut app, mut patch, true)
         kit_draw(mut baseline, mut reference, true)
-        let keys: [u8] = "jjntsrrGkkrrgsjtr\t rrs"
+        let keys: [u8] = "rrgjjntsrrGkkrrgsjtr\t rrs"
         let rev = 0u64
         for key in keys {
             let ev = terminal.Event.Key { code: key.to_u32(), mods: 0, kind: terminal.KEY_PRESS }

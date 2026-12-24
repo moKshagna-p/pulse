@@ -139,7 +139,7 @@ pub fn filter_commands(cmds: Vec<CommandSpec>, query: str, mut out: Vec<u64>) {
         for i in 0..n { out.push(i) }
         return
     }
-    let hits: Vec<CommandHit> = []
+    let hits = Vec.with_capacity<CommandHit>(smaller(n, 256))
     let m = fuzzy.Matcher.new(fuzzy.CaseMode.Insensitive)
     for i in 0..n {
         if command_try_score(mut m, cmds, i, query) is .Some(value) {
