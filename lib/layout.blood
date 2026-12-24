@@ -160,3 +160,39 @@ test "bounded percentages reserve fixed tracks first and flex takes the remainde
         if w == 201 { assert cols[0].w == 24 }
     }
 }
+
+/// Pack single-row items into a parent, wrapping before an item that won't fit.
+pub struct Flow {
+    priv remaining: Rect
+    priv line: Rect
+    priv gap: u64
+}
+
+pub fn Rect.flow(r: Rect, gap: u16) -> Flow {
+    let body = r
+    let line = body.rows(1)
+    Flow { remaining: body, line, gap: gap.to_u64() }
+}
+
+/// Oversized items occupy a row. Exhausted layouts return an empty rectangle.
+pub fn Flow.take(mut flow: Flow, width: u64) -> Rect {
+    if width == 0 || flow.remaining.w == 0 { return Rect {} }
+    if flow.line.w < width && flow.line.w < flow.remaining.w {
+        flow.line = flow.remaining.rows(1)
+    }
+    if flow.line.h == 0 { return Rect {} }
+    let item = flow.line.cols(width)
+    let _gap = flow.line.cols(flow.gap)
+    item
+}
+
+test "nested flow wraps, clips and stops inside its parent" {
+    let parent = Rect { x: 2, y: 3, w: 10, h: 4 }.inset(1, 1)
+    let flow = parent.flow(1)
+    assert flow.take(3) == Rect { x: 3, y: 4, w: 3, h: 1 }
+    assert flow.take(4) == Rect { x: 7, y: 4, w: 4, h: 1 }
+    assert flow.take(20) == Rect { x: 3, y: 5, w: 8, h: 1 }
+    assert flow.take(1) == Rect {}
+    let empty = Rect {}.flow(0)
+    assert empty.take(2) == Rect {}
+}

@@ -9,6 +9,7 @@ struct Gallery {
     choice: pulse.Dropdown = pulse.Dropdown { options: ops_palette(), label: "Commands" }
     selected: u64 = 0
     value: u64 = 50
+    slider: pulse.Slider = pulse.Slider.new(50, 5)
     inspect: bool = false
     alternate: bool = false
 }
@@ -30,7 +31,9 @@ fn gallery_draw(mut s: Gallery, mut f: pulse.Frame, full: bool) {
     let preview = f.panel(right, " Preview ").inset(1, 0)
     let sample = preview.rows(3)
     let code = if s.selected == 0 {
-        f.progress(sample, s.value)
+        f.progress(sample.rows(1), s.value)
+        s.slider.value = s.value
+        f.slider(2, sample, mut s.slider)
         "f.progress(r, ${s.value})"
     } else if s.selected == 1 {
         f.sparkline(sample, [0, 20, 35, 60, 30, 80, 100, s.value])
@@ -43,7 +46,7 @@ fn gallery_draw(mut s: Gallery, mut f: pulse.Frame, full: bool) {
         "f.button(2, r, \"Build ${s.value}\")"
     } else if s.selected == 5 {
         f.tree(2, sample, mut s.tree)
-        "Enter to expand"
+        "←/→ tree, Enter toggle"
     } else if s.selected == 6 {
         f.dropdown(2, sample, mut s.choice)
         "Enter, type, Enter"
@@ -71,11 +74,15 @@ fn gallery_update(mut s: Gallery, move e: pulse.Input) -> bool {
         return true
     }
     if e.drag && e.target == 4 { s.width = if e.x < 13 { 13u64 } else { e.x }; return true }
+    if s.selected == 0 && s.slider.update(2, e) {
+        s.value = s.slider.value
+        return true
+    }
     if e.target == 2 && s.selected == 6 && (s.choice.open || e.activates(2)) {
         let _result = s.choice.update(2, 3, e)
         return true
     }
-    if e.target == 2 && s.selected == 5 && (e.click || e.key == terminal.KEY_ENTER || e.key == terminal.KEY_UP || e.key == terminal.KEY_DOWN) {
+    if e.target == 2 && s.selected == 5 && (e.click || e.key == terminal.KEY_ENTER || e.key == terminal.KEY_UP || e.key == terminal.KEY_DOWN || e.key == terminal.KEY_LEFT || e.key == terminal.KEY_RIGHT || e.key == terminal.KEY_HOME || e.key == terminal.KEY_END || e.key == terminal.KEY_PAGE_UP || e.key == terminal.KEY_PAGE_DOWN) {
         s.tree.update(2, 3, e)
         return true
     }

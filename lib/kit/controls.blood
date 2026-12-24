@@ -14,41 +14,76 @@ pub fn Frame.split_pane(mut f: Frame, id: u64, area: Rect, width: u64) -> (Rect,
 pub struct TreeNode { label: str, depth: u64 = 0, open: bool = true }
 pub struct Tree { nodes: Vec<TreeNode>, selection: TableState = TableState.new() }
 
+// With no collapsed branches every visible row is already its own node index.
 fn Tree.visible_nodes(t: Tree) -> Vec<u64> {
     let ids: Vec<u64> = []
     let i = 0u64
     while i < t.nodes.len() {
-        ids.push(i)
+        if !ids.is_empty() { ids.push(i) }
         let node = t.nodes[i]
         i += 1
-        if !node.open {
+        if !node.open && i < t.nodes.len() && t.nodes[i].depth > node.depth {
+            if ids.is_empty() {
+                ids.reserve(i)
+                for j in 0u64..i { ids.push(j) }
+            }
             while i < t.nodes.len() && t.nodes[i].depth > node.depth { i += 1 }
         }
     }
     ids
 }
 
+fn node_index(ids: Vec<u64>, row: u64) -> u64 {
+    if ids.is_empty() { row } else { ids[row] }
+}
+
 pub fn Tree.update(mut t: Tree, id: u64, height: u64, e: Input) {
     if !e.targets(id) { return }
     let ids = t.visible_nodes()
-    let moved = t.selection.update(id, e, ids.len(), height, t.selection.offset)
-    if (e.key == terminal.KEY_ENTER || (e.click && moved)) && t.selection.selected < ids.len() {
-        let i = ids[t.selection.selected]
+    let count = if ids.is_empty() { t.nodes.len() } else { ids.len() }
+    if height > 0 && t.selection.selected < count && (e.key == terminal.KEY_LEFT || e.key == terminal.KEY_RIGHT) {
+        let row = t.selection.selected
+        let i = node_index(ids, row)
+        let depth = t.nodes[i].depth
+        let branch = i + 1 < t.nodes.len() && t.nodes[i + 1].depth > depth
+        if e.key == terminal.KEY_RIGHT {
+            if branch && !t.nodes[i].open { t.nodes[i].open = true }
+            else if branch { t.selection.select(row + 1, count, height) }
+        } else if branch && t.nodes[i].open {
+            t.nodes[i].open = false
+        } else {
+            let parent = row
+            while parent > 0 {
+                parent -= 1
+                if t.nodes[node_index(ids, parent)].depth < depth {
+                    t.selection.select(parent, count, height)
+                    break
+                }
+            }
+        }
+        return
+    }
+    let moved = t.selection.update(id, e, count, height, t.selection.offset)
+    if (e.key == terminal.KEY_ENTER || (e.click && moved)) && t.selection.selected < count {
+        let i = node_index(ids, t.selection.selected)
         if i + 1 < t.nodes.len() && t.nodes[i+1].depth > t.nodes[i].depth { t.nodes[i].open = !t.nodes[i].open }
     }
 }
 
 pub fn Frame.tree(mut f: Frame, id: u64, area: Rect, mut t: Tree) {
     let r = f.visible(area)
-    let _active = f.register(id, r)
+    let active = f.register(id, r)
     let ids = t.visible_nodes()
-    t.selection.clamp(ids.len(), r.h)
-    let (first, end) = t.selection.visible_bounds(ids.len(), r.h)
+    let count = if ids.is_empty() { t.nodes.len() } else { ids.len() }
+    t.selection.clamp(count, r.h)
+    let (first, end) = t.selection.visible_bounds(count, r.h)
     f.clear_area(r)
     for j in first..end {
-        let i = ids[j]
+        let i = node_index(ids, j)
         let node = t.nodes[i]
         let row = r.rows(1)
+        let marker = row.cols(1)
+        if active && j == t.selection.selected { f.text(marker, ">", f.theme.active) }
         let _indent = row.cols(smaller(row.w, node.depth) * 2)
         let mark = if i+1 == t.nodes.len() || t.nodes[i+1].depth <= node.depth { " " } else if node.open { "-" } else { "+" }
         f.text(row, "$mark ${node.label}", if j == t.selection.selected { f.theme.active } else { f.theme.text })
@@ -93,4 +128,90 @@ test "collapsed tree skips descendants and drag stays captured across panes" {
     f.tree(2, f.area(), mut t)
     let stale = f.route(terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0, col: 2, row: 1, mods: 0 })
     assert !stale.drag
+}
+
+test "tree arrows follow visible parents and children with a monochrome focus marker" {
+    let tree = Tree { nodes: [.{ label: "src", open: false }, .{ label: "lib", depth: 1 }, .{ label: "file", depth: 2 }] }
+    let f = Frame.new(15, 1)
+    let right = Input { target: 2, key: terminal.KEY_RIGHT }
+    let left = Input { target: 2, key: terminal.KEY_LEFT }
+    tree.update(2, 1, right)
+    assert tree.nodes[0].open && tree.selection.selected == 0
+    tree.update(2, 1, right)
+    tree.update(2, 1, right)
+    assert tree.selection.selected == 2 && tree.selection.offset == 2
+    tree.update(2, 1, left)
+    assert tree.selection.selected == 1 && tree.selection.offset == 1
+    tree.update(2, 1, left)
+    assert !tree.nodes[1].open
+    f.tree(2, f.area(), mut tree)
+    assert terminal.cell_text(f.screen.grid, 0, 0) == ">"
+    f.focus = 1
+    f.begin_incremental()
+    f.tree(2, f.area(), mut tree)
+    assert terminal.cell_text(f.screen.grid, 0, 0) != ">"
+}
+
+/// A percentage slider. Draw before routing pointer input so the track is known.
+pub struct Slider {
+    value: u64 = 0
+    step: u8 = 1
+    priv track: Rect = Rect {}
+}
+
+pub fn Slider.new(value: u64, step: u8) -> Slider { Slider { value: smaller(value, 100), step } }
+
+pub fn Slider.update(mut s: Slider, id: u64, e: Input) -> bool {
+    if !e.targets(id) { return false }
+    let step = if s.step == 0 { 1u64 } else { s.step.to_u64() }
+    let value = smaller(s.value, 100)
+    if e.click || e.drag {
+        if s.track.w < 2 { return false }
+        let x = if e.drag { e.x - smaller(e.x, s.track.x) } else { e.x }
+        let span = s.track.w - 1
+        s.value = (smaller(x, span) * 100 + span / 2) / span
+    } else if e.key == terminal.KEY_HOME { s.value = 0 }
+    else if e.key == terminal.KEY_END { s.value = 100 }
+    else if e.key == terminal.KEY_LEFT { s.value = value - smaller(value, step) }
+    else if e.key == terminal.KEY_RIGHT { s.value = smaller(100, value + step) }
+    else { return false }
+    true
+}
+
+pub fn Frame.slider(mut f: Frame, id: u64, area: Rect, mut s: Slider) {
+    let body = f.visible(area)
+    let track = body.rows(1)
+    s.track = track
+    if track.w == 0 || track.h == 0 { return }
+    let active = f.register(id, track)
+    terminal.fill_rect(mut f.screen.grid, terminal.rect(track.x, track.y, track.w, 1), std.text.Char(45), f.theme.muted)
+    let pos = (smaller(s.value, 100) * (track.w - 1) + 50) / 100
+    f.text(Rect { x: track.x + pos, w: 1, ..track }, if active { "#" } else { "o" }, if active { f.theme.active } else { f.theme.accent })
+}
+
+test "slider clamps keyboard steps and converts relative clicks and captured drags" {
+    let f = Frame.new(16, 2)
+    let s = Slider { value: 95, step: 10 }
+    let r = Rect { x: 3, w: 11, h: 1 }
+    f.slider(7, r, mut s)
+    assert !s.update(7, Input { target: 8, key: terminal.KEY_HOME })
+    assert s.update(7, Input { target: 7, key: terminal.KEY_RIGHT }) && s.value == 100
+    assert s.update(7, Input { target: 7, click: true, x: 5 }) && s.value == 50
+    assert s.update(7, Input { target: 7, drag: true, x: 1 }) && s.value == 0
+    f.begin_incremental()
+    f.slider(7, r, mut s)
+    assert terminal.cell_text(f.screen.grid, 3, 0) == "#"
+    assert terminal.cell_text(f.screen.grid, 13, 0) == "-"
+    f.slider(8, Rect { w: 1, h: 1 }, mut s)
+    assert !s.update(8, Input { target: 8, click: true })
+}
+
+test "tree remaps only hidden descendants across disjoint branches" {
+    let tree = Tree { nodes: [.{ label: "a" }, .{ label: "b", open: false }, .{ label: "c", depth: 1 },
+        .{ label: "d", open: false }, .{ label: "e", depth: 1 }, .{ label: "f" }] }
+    assert tree.visible_nodes() == [0u64, 1, 3, 5]
+    tree.update(1, 4, Input { target: 1, click: true, y: 2 })
+    assert tree.nodes[3].open && tree.visible_nodes() == [0u64, 1, 3, 4, 5]
+    tree.nodes[1].open = true
+    assert tree.visible_nodes().is_empty()
 }

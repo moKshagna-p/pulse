@@ -144,6 +144,13 @@ test "variable height lookup stays exact at the maximum total" {
     assert list.seek(max - 1) == Seek { row: 2, top: max - 2 }
 }
 
+test "key hints wrap by intrinsic cell width without breaking pairs" {
+    let f = Frame.new(12, 2)
+    f.key_hints(f.area(), [.{ key: "a", label: "東" }, .{ key: "b", label: "éx" }, .{ key: "c", label: "go" }])
+    assert terminal.cell_text(f.screen.grid, 7, 0) == "b"
+    assert terminal.cell_text(f.screen.grid, 1, 1) == "c"
+}
+
 test "editor deletes complete graphemes on either side and restores them on undo" {
     let clusters: Vec<str> = ["a", "中", "é", "🇮🇳", "👩🏽‍💻", "क्ष", "\r\n", "각"]
     for cluster in clusters {

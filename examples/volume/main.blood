@@ -1,0 +1,38 @@
+namespace volume
+
+fn draw(mut volume: pulse.Slider, mut f: pulse.Frame, full: bool) {
+    let body = f.area()
+    f.status_bar(body.rows(1), "Volume", "${volume.value}%")
+    f.slider(1, body.rows(1), mut volume)
+    if full {
+        f.key_hints(body, [.{ key: "←/→", label: "adjust" }, .{ key: "Home/End", label: "min/max" }, .{ key: "q", label: "quit" }])
+    }
+}
+
+fn update(mut volume: pulse.Slider, move e: pulse.Input) -> bool {
+    let _handled = volume.update(1, e)
+    e.key != 'q'
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let volume = pulse.Slider.new(50, 5)
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        return pulse.run(mut volume, draw, update, .Some(terminal.caps_from_env()))
+    }
+}
+
+test "volume keyboard changes match a full redraw at narrow widths" {
+    let volume = pulse.Slider.new(50, 5)
+    let f = pulse.Frame.new(18, 5)
+    draw(mut volume, mut f, true)
+    for key in [terminal.KEY_RIGHT, terminal.KEY_END, terminal.KEY_LEFT] {
+        assert update(mut volume, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+        f.begin_incremental()
+        draw(mut volume, mut f, false)
+        let fresh = pulse.Frame.new(18, 5)
+        draw(mut volume, mut fresh, true)
+        assert f.matches(fresh)
+    }
+    assert volume.value == 95
+    assert !update(mut volume, pulse.Input { key: 'q' })
+}

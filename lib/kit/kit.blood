@@ -83,13 +83,25 @@ pub fn Frame.status_bar(mut f: Frame, area: Rect, left: str, right: str) {
 }
 
 pub fn Frame.key_hints(mut f: Frame, area: Rect, hints: Vec<KeyHint>) {
-    let line = f.visible(area).inset(1, 0)
+    let single = f.visible(area).inset(1, 0)
+    if single.h == 0 || single.w == 0 { return }
+    let flow = single.flow(2)
+    let key_style = f.ink(.Accent, .Base, true)
+    let label_style = f.ink(.Quiet, .Base, false)
+    let method = f.screen.grid.width_method
     for hint in hints {
+        let line = if single.h == 1 { single } else {
+            let width = ui.tokens.str_width_with(hint.key, method) + 1 + ui.tokens.str_width_with(hint.label, method)
+            flow.take(width)
+        }
         if line.w == 0 { break }
-        f.span(mut line, hint.key, f.ink(.Accent, .Base, true))
+        f.span(mut line, hint.key, key_style)
         let _space = line.cols(1)
-        f.span(mut line, hint.label, f.ink(.Quiet, .Base, false))
-        let _gap = line.cols(2)
+        f.span(mut line, hint.label, label_style)
+        if single.h == 1 {
+            let _gap = line.cols(2)
+            single = line
+        }
     }
 }
 
