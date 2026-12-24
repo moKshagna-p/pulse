@@ -1,6 +1,6 @@
 namespace finder
 
-fn Finder.load(mut s: Finder, move data: str) {
+fn Finder.load(mut s: Finder, move data: str) needs { std.tasks.Tasks } {
     let rows = if s.opts.read0 { data.split("\0") } else { data.lines() }
     if s.opts.read0 && !rows.is_empty() && rows[rows.len() - 1].is_empty() { rows.truncate(rows.len() - 1) }
     s.headers.clear()
@@ -87,7 +87,7 @@ fn capture(script: str, s: Finder, expand: bool) -> Option<str> needs { std.sys.
     }
 }
 
-fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let preview: Option<std.sys.IoChild> = .None
     let reload: Option<std.sys.IoChild> = .None
     let result = run_ui(mut h, mut s, stream, mut preview, mut reload)
@@ -96,7 +96,7 @@ fn interactive(mut h: terminal.Host, mut s: Finder, stream: bool) -> u8 needs { 
     result
 }
 
-fn run_ui(mut h: terminal.Host, mut s: Finder, stream: bool, mut preview: Option<std.sys.IoChild>, mut reload: Option<std.sys.IoChild>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run_ui(mut h: terminal.Host, mut s: Finder, stream: bool, mut preview: Option<std.sys.IoChild>, mut reload: Option<std.sys.IoChild>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let size = h.size()
     let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
     let buf: [u8; 4096] = [0u8; 4096]
@@ -212,7 +212,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return 2
     }
     let s = Finder { lines: [], query: pulse.TextInputState.single_line().with_text(opts.query.clone()), opts: move opts }
-    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
         let pipe = if std.sys.stdin_stat() is .Some(st) { !(st.kind is .File) } else { true }
         let stream = pipe && !std.sys.Stdio.is_tty(0) && s.opts.file.is_empty() && !s.opts.filter
             && !s.opts.sync && !s.opts.tac && !s.opts.select_one && !s.opts.exit_zero && s.opts.headers == 0

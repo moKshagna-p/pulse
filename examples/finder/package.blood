@@ -3,5 +3,5 @@ Package {
     entry: "finder.main"
     deps: [Dep { name: "ansi", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "pulse", caps: [.Env], allow_ffi: true }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
     ffi: Ffi { symbols: [] }
-    caps: [.Env, .Fs, .Stdio, .Process]
+    caps: [.Env, .Fs, .Stdio, .Process, .Scheduler]
 }

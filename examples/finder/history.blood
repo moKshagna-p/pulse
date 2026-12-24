@@ -5,7 +5,7 @@ struct QueryHistory {
     at: u64 = 0
 }
 
-fn Finder.recall(mut s: Finder, previous: bool) {
+fn Finder.recall(mut s: Finder, previous: bool) needs { std.tasks.Tasks } {
     if s.recent.entries.is_empty() { return }
     let i = s.recent.at
     s.recent.entries[i] = s.query.text().clone()

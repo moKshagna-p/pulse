@@ -10,8 +10,14 @@ struct Hit {
     tie: [u64; 3] = [0u64; 3]
 }
 
+// The latest matching column of one needle row. Columns between matches only decay it.
 @derive(Copy)
-struct Column { start: u64 = 0, score: i64 = 0, run: u64 = 0, bonus: i64 = 0 }
+struct Column { at: u64 = 0, score: i64 = 0, start: u64 = 0, run: u64 = 0, gap: bool = false }
+
+fn Column.decayed(c: Column, i: u64) -> i64 {
+    if i == c.at { return c.score }
+    c.score - (i - c.at).to_i64() - if c.gap { 0i64 } else { 2i64 }
+}
 
 fn class(b: u8, path: bool) -> u8 {
     if std.text.is_ascii_space(b) { 0 }
@@ -35,83 +41,66 @@ fn bonus(prev: u8, cur: u8, scheme: Scheme) -> i64 {
     else { 0 }
 }
 
-// Only the previous diagonal and current left neighbor are needed for scoring.
-fn score(needle: str, line: str, fold: bool, scheme: Scheme, backward: bool, mut cols: Vec<Column>) -> Hit {
-    let n = line.len()
-    let m = needle.len()
-    if m == 1 {
-        let best = Hit { score: -1 }
-        let target = needle.byte(0)
-        let path = scheme == .Path
-        for i in 0u64..n {
-            let b = line.byte(i)
-            if b != target && (!fold || std.text.ascii_lower(b) != target) { continue }
-            let prev = if i > 0 { class(line.byte(i - 1), path) } else if path { 2u8 } else { 0u8 }
-            let extra = bonus(prev, class(b, path), scheme)
-            let points = 16 + extra * 2
+fn bonus_at(line: [u8], i: u64, scheme: Scheme) -> i64 {
+    let path = scheme == .Path
+    let prev = if i > 0 { class(line[i - 1], path) } else if path { 2u8 } else { 0u8 }
+    bonus(prev, class(line[i], path), scheme)
+}
+
+// fzf's V2 recurrence, evaluated only at bytes that occur in the needle.
+fn score(t: Term, text: str, scheme: Scheme, backward: bool, mut cols: Vec<Column>) -> Hit {
+    let line: [u8] = text
+    let needle: [u8] = t.text
+    let m = needle.len
+    let best = Hit { score: -1 }
+    if m == 0 { return best }
+    while cols.len() < m { cols.push(Column {}) }
+    let found = 0u64
+    for i in 0u64..line.len {
+        if !t.keys[line[i].to_u64()] { continue }
+        let b = if t.fold { std.text.ascii_lower(line[i]) } else { line[i] }
+        let here = bonus_at(line, i, scheme)
+        if m == 1 {
+            let points = 16 + here * 2
             if points > best.score || (backward && points == best.score) {
                 best = Hit { start: i, end: i + 1, score: points }
-                if !backward && extra >= 8 { break }
+                if !backward && here >= 8 { break }
             }
+            continue
         }
-        return best
-    }
-    while cols.len() < n { cols.push(Column {}) }
-    let best = Hit { score: -1 }
-    let first = 0u64
-    for p in 0u64..m {
-        let left = 0i64
-        let diag = Column {}
-        let gap = false
-        let found = false
-        let prev = if scheme == .Path { 2u8 } else { 0u8 }
-        let target = needle.byte(p)
-        for i in first..n {
-            let b = line.byte(i)
-            let old = cols[i]
-            let cur = Column { bonus: old.bonus }
-            if p == 0 {
-                let cl = class(b, scheme == .Path)
-                cur.bonus = bonus(prev, cl, scheme)
-                prev = cl
+        // Later rows first, so each still sees the previous column of the row above.
+        let p = std.num.min(found + 1, m)
+        while p > 0 {
+            p -= 1
+            if needle[p] != b { continue }
+            let skip = if p < found { cols[p].decayed(i) } else { 0i64 }
+            let cur = Column { at: i, score: 16 + 2 * here, start: i, run: 1 }
+            if p > 0 {
+                let above = cols[p - 1]
+                let left = std.num.max(0i64, above.decayed(i - 1))
+                cur.start = if left > 0 { above.start } else { 0u64 }
+                cur.run = if above.at + 1 == i { above.run + 1 } else { 1u64 }
+                let extra = here
+                if cur.run > 1 {
+                    let begin = bonus_at(line, i + 1 - cur.run, scheme)
+                    if extra >= 8 && extra > begin { cur.run = 1 }
+                    else { extra = std.num.max(4i64, std.num.max(begin, extra)) }
+                }
+                cur.score = left + 16
+                if cur.score + extra < skip { cur.run = 0; extra = here }
+                cur.score += extra
             }
-            let skip = left - if gap { 1i64 } else { 3i64 }
-            if (if fold { std.text.ascii_lower(b) } else { b }) == target && (p == 0 || i > first || found) {
-                if !found {
-                    found = true
-                    first = i
-                    if p == 0 { best.start = i }
-                }
-                if p == 0 {
-                    cur.score = 16 + 2 * cur.bonus
-                    cur.run = 1
-                    cur.start = i
-                } else {
-                    cur.start = diag.start
-                    cur.score = diag.score + 16
-                    cur.run = diag.run + 1
-                    let extra = cur.bonus
-                    if cur.run > 1 {
-                        let begin = cols[i + 1 - cur.run].bonus
-                        if extra >= 8 && extra > begin { cur.run = 1 }
-                        else { extra = std.num.max(4i64, std.num.max(begin, extra)) }
-                    }
-                    if cur.score + extra < skip { cur.run = 0; extra = cur.bonus }
-                    cur.score += extra
-                }
-                if p + 1 == m && (cur.score > best.score || (backward && cur.score == best.score)) {
-                    best.score = cur.score
-                    best.end = i + 1
-                    best.start = cur.start
-                }
+            if p + 1 == m && (cur.score > best.score || (backward && cur.score == best.score)) {
+                best = Hit { start: cur.start, end: i + 1, score: cur.score }
             }
-            gap = cur.score < skip || (p == 0 && cur.run == 0)
-            if gap && skip > cur.score { cur.score = skip; cur.start = cols[i - 1].start }
-            left = cur.score
-            diag = old
-            cols[i] = cur
+            if cur.score < skip {
+                cur.gap = true
+                cur.score = skip
+                cur.start = cols[p].start
+            }
+            cols[p] = cur
+            if p == found { found += 1 }
         }
-        if !found { return Hit { score: -1 } }
     }
     best
 }
@@ -211,4 +200,27 @@ test "greedy matching tightens the first span in either direction" {
     let b = greedy("ab", "axAb ab", true, .Default, true)
     assert a.start == 2 && a.end == 4
     assert b.start == 5 && b.end == 7 && b.score == 62
+}
+
+fn score_for(query: str, line: str, backward: bool) -> Hit {
+    let cols: Vec<Column> = []
+    score(terms(query, Options {})[0], line, .Default, backward, mut cols)
+}
+
+// Expected spans and scores are from fzf 0.71.0 src/algo/algo_test.go.
+test "V2 scoring agrees with upstream on gaps, runs and boundaries" {
+    for backward in [false, true] {
+        let a = score_for("obz", "fooBarbaz1", backward)
+        assert a.start == 2 && a.end == 9 && a.score == 48 + 7 - 6
+        let b = score_for("fbb", "foo bar baz", backward)
+        assert b.start == 0 && b.end == 9 && b.score == 48 + 40 - 10
+        let c = score_for("zshc", "/.oh-my-zsh/cache", backward)
+        assert c.start == 8 && c.end == 13 && c.score == 64 + 32 - 3 + 9
+        let d = score_for("12356", "abc123 456", backward)
+        assert d.start == 3 && d.end == 10 && d.score == 80 + 28 + 4 - 4
+        assert score_for("fooBarbazz", "fooBarbaz", backward).score == -1
+    }
+    let first = score_for("ab", "ab ab", false)
+    let last = score_for("ab", "ab ab", true)
+    assert first.start == 0 && last.start == 3 && first.score == last.score
 }

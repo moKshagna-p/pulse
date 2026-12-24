@@ -22,7 +22,7 @@ fn argument(action: str, name: str) -> Option<str> {
     .None
 }
 
-fn Finder.action(mut s: Finder, action: str, height: u64) -> bool {
+fn Finder.action(mut s: Finder, action: str, height: u64) -> bool needs { std.tasks.Tasks } {
     let n = s.count()
     if action == "disable-search" || action == "enable-search" || action == "toggle-search" {
         s.opts.disabled = if action == "toggle-search" { !s.opts.disabled } else { action == "disable-search" }
@@ -119,7 +119,7 @@ fn Finder.action(mut s: Finder, action: str, height: u64) -> bool {
     true
 }
 
-fn Finder.bind(mut s: Finder, name: str, height: u64) -> Option<bool> {
+fn Finder.bind(mut s: Finder, name: str, height: u64) -> Option<bool> needs { std.tasks.Tasks } {
     if s.opts.expect.contains(name) { s.expected = name.clone(); s.accepted = true; return .Some(false) }
     let prefix = "$name:"
     let i = s.opts.binds.len()
@@ -198,10 +198,12 @@ test "unsupported actions fail option parsing instead of consuming a key" {
 }
 
 test "hidden input blocks edits until a binding explicitly shows it" {
-    let s = Finder { lines: ["alpha", "beta"], opts: Options { input: false, binds: [
-        "a:put(x)+change-query(beta)", "b:show-input+change-query(alpha)+hide-input"
-    ] } }
-    assert s.bind("a", 5) == .Some(true) && s.query.is_empty()
-    assert s.bind("b", 5) == .Some(true) && s.query.text() == "alpha"
-    assert !s.opts.input && s.count() == 1
+    provide { std.tasks.PoolTasks } {
+        let s = Finder { lines: ["alpha", "beta"], opts: Options { input: false, binds: [
+            "a:put(x)+change-query(beta)", "b:show-input+change-query(alpha)+hide-input"
+        ] } }
+        assert s.bind("a", 5) == .Some(true) && s.query.is_empty()
+        assert s.bind("b", 5) == .Some(true) && s.query.text() == "alpha"
+        assert !s.opts.input && s.count() == 1
+    }
 }

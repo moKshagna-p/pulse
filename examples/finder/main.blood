@@ -15,10 +15,11 @@ struct Finder {
     preview_dirty: bool = true
     query: pulse.TextInputState = pulse.TextInputState.single_line()
     cursor: pulse.TableState = pulse.TableState.new()
-    hits: Vec<Hit> = []
+    // Ranked row indices. Scores are dropped once sorted.
+    hits: Vec<u32> = []
     searched: str = ""
     recent: QueryHistory = QueryHistory {}
-    history: Map<str, Vec<Hit>> = Map.new<str, Vec<Hit>>()
+    history: Map<str, Vec<u32>> = Map.new<str, Vec<u32>>()
     cached_rows: u64 = 0
     expected: str = ""
     marked: Vec<u64> = []
@@ -35,7 +36,7 @@ fn Finder.count(s: Finder) -> u64 {
 }
 
 fn Finder.original(s: Finder, i: u64) -> u64 {
-    if s.searched.is_empty() { i } else { s.hits[i].index }
+    if s.searched.is_empty() { i } else { s.hits[i].to_u64() }
 }
 
 fn Finder.mark(s: Finder, row: u64) -> Option<u64> {
@@ -172,7 +173,7 @@ fn draw(s: Finder, mut f: pulse.Frame) {
     }
 }
 
-fn update(mut s: Finder, move e: pulse.Input) -> bool {
+fn update(mut s: Finder, move e: pulse.Input) -> bool needs { std.tasks.Tasks } {
     if e.key != 0 && (!s.opts.binds.is_empty() || !s.opts.expect.is_empty()) {
         if s.bind(key_name(e), if e.area.h > 2 { e.area.h - 2 } else { 1u64 }) is .Some(keep) { return keep }
     }
@@ -235,25 +236,29 @@ fn update(mut s: Finder, move e: pulse.Input) -> bool {
 }
 
 test "marks track original rows through fuzzy edits, empty results and duplicates" {
-    let s = Finder { lines: ["alpha", "alpine", "alpha", "東京"], opts: Options { multi: true, reverse: true } }
-    let f = pulse.Frame.new(32, 5)
-    draw(s, mut f)
-    for key in [97u32, 104u32, terminal.KEY_TAB, terminal.KEY_TAB, 122u32] {
-        assert update(mut s, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+    provide { std.tasks.PoolTasks } {
+        let s = Finder { lines: ["alpha", "alpine", "alpha", "東京"], opts: Options { multi: true, reverse: true } }
+        let f = pulse.Frame.new(32, 5)
+        draw(s, mut f)
+        for key in [97u32, 104u32, terminal.KEY_TAB, terminal.KEY_TAB, 122u32] {
+            assert update(mut s, f.route(terminal.Event.Key { code: key, mods: 0, kind: terminal.KEY_PRESS }))
+        }
+        assert s.count() == 0 && s.marked == [0u64, 2u64]
+        assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_BACKSPACE })
+        assert s.count() == 2
+        assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_TAB })
+        assert s.marked == [2u64]
+        assert !update(mut s, pulse.Input { key: terminal.KEY_ENTER }) && s.accepted
     }
-    assert s.count() == 0 && s.marked == [0u64, 2u64]
-    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_BACKSPACE })
-    assert s.count() == 2
-    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: terminal.KEY_TAB })
-    assert s.marked == [2u64]
-    assert !update(mut s, pulse.Input { key: terminal.KEY_ENTER }) && s.accepted
 }
 
 test "non-ASCII matches render in a narrow viewport and can be cancelled" {
-    let s = Finder { lines: ["東京", "京都"] }
-    let f = pulse.Frame.new(6, 3)
-    assert update(mut s, pulse.Input { target: 1, area: f.area(), key: 0x4eac })
-    assert s.count() == 2
-    draw(s, mut f)
-    assert !update(mut s, pulse.Input { key: terminal.KEY_ESCAPE }) && !s.accepted
+    provide { std.tasks.PoolTasks } {
+        let s = Finder { lines: ["東京", "京都"] }
+        let f = pulse.Frame.new(6, 3)
+        assert update(mut s, pulse.Input { target: 1, area: f.area(), key: 0x4eac })
+        assert s.count() == 2
+        draw(s, mut f)
+        assert !update(mut s, pulse.Input { key: terminal.KEY_ESCAPE }) && !s.accepted
+    }
 }

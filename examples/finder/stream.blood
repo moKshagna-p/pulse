@@ -6,7 +6,7 @@ struct Feed {
     done: bool = false
 }
 
-fn Feed.append(mut feed: Feed, mut s: Finder) {
+fn Feed.append(mut feed: Feed, mut s: Finder) needs { std.tasks.Tasks } {
     let sep = if s.opts.read0 { 0u8 } else { 10u8 }
     let consumed = 0u64
     while feed.scanned < feed.bytes.len() {
@@ -28,7 +28,7 @@ fn Feed.append(mut feed: Feed, mut s: Finder) {
     s.search()
 }
 
-fn Feed.read(mut feed: Feed, mut s: Finder) -> bool needs { std.sys.Stdio, std.os.Libc } {
+fn Feed.read(mut feed: Feed, mut s: Finder) -> bool needs { std.sys.Stdio, std.os.Libc, std.tasks.Tasks } {
     let initial = feed.bytes.len()
     while feed.bytes.len() - initial < 262144 {
         let ready = std.os.term_poll(0, std.os.POLLIN, 0)
@@ -42,17 +42,19 @@ fn Feed.read(mut feed: Feed, mut s: Finder) -> bool needs { std.sys.Stdio, std.o
 }
 
 test "streaming retains partial records and invalidates prior query results" {
-    let s = Finder { lines: [] }
-    let feed = Feed {}
-    s.query.set_text("a")
-    feed.bytes.push_str("alpha\nbe")
-    feed.append(mut s)
-    assert s.count() == 1
-    s.query.set_text("al")
-    s.search()
-    feed.bytes.push_str("ta\r\n")
-    feed.append(mut s)
-    s.query.set_text("a")
-    s.search()
-    assert s.count() == 2 && s.lines[1] == "beta"
+    provide { std.tasks.PoolTasks } {
+        let s = Finder { lines: [] }
+        let feed = Feed {}
+        s.query.set_text("a")
+        feed.bytes.push_str("alpha\nbe")
+        feed.append(mut s)
+        assert s.count() == 1
+        s.query.set_text("al")
+        s.search()
+        feed.bytes.push_str("ta\r\n")
+        feed.append(mut s)
+        s.query.set_text("a")
+        s.search()
+        assert s.count() == 2 && s.lines[1] == "beta"
+    }
 }
