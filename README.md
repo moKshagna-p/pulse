@@ -16,13 +16,14 @@ The same service dashboard built in each framework, at 200×50 on an Apple M3. F
 ### fzf, rebuilt on Pulse
 
 <p>
-  <img src="assets/fzf-startup.svg" width="49%" alt="Startup, launch to first screen, 50,000 paths: Pulse 5.7 ms, fzf 21.2 ms">
-  <img src="assets/fzf-scroll.svg" width="49%" alt="Scrolling, p95 from keypress to finished frame: Pulse 31 µs, fzf 293 µs">
-  <img src="assets/fzf-memory.svg" width="49%" alt="Memory, resident after 60 search keypresses: Pulse 18.1 MiB, fzf 44.5 MiB">
-  <img src="assets/fzf-typing.svg" width="49%" alt="Typing a search, p95 from keypress to finished frame: Pulse 1.0 ms, fzf 2.7 ms">
+  <img src="assets/fzf-startup.svg" width="49%" alt="Startup, launch to first screen, 50,000 paths: Pulse 6.0 ms, fzf 21.2 ms">
+  <img src="assets/fzf-scroll.svg" width="49%" alt="Scrolling, p95 from keypress to finished frame: Pulse 31 µs, fzf 298 µs">
+  <img src="assets/fzf-memory.svg" width="49%" alt="Memory, resident after 60 search keypresses: Pulse 18.2 MiB, fzf 44.4 MiB">
+  <img src="assets/fzf-typing.svg" width="49%" alt="Typing a search, p95 from keypress to finished frame: Pulse 1.2 ms, fzf 2.8 ms">
+  <img src="assets/fzf-search.svg" width="49%" alt="Search speed, one search for “abc” in 236,000 words: Pulse 0.68 ms, fzf 0.88 ms">
 </p>
 
-The [finder example](examples/finder/main.blood) ports [fzf](https://github.com/junegunn/fzf) to Blood and Pulse. These cards compare it with fzf 0.71.0 on 50,000 paths. Both had to show the same ranked results, screens and selections. fzf uses less CPU when scrolling and previewing.
+The [finder example](examples/finder/main.blood) ports [fzf](https://github.com/junegunn/fzf) to Blood and Pulse. These cards compare it with fzf 0.71.0. The first four use 50,000 paths, and the last uses the macOS word list with fzf's own `--bench` mode. Both had to show the same ranked results, screens and selections. fzf uses less CPU when scrolling and previewing.
 
 ```sh
 blood build finder.main --release -o examples/fzf/bin/native
