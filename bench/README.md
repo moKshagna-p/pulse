@@ -59,22 +59,22 @@ bench/run.sh --fzf-native
 
 The [finder example](../examples/finder/main.blood) is a port of fzf to Blood and Pulse. Both programs load 50,000 paths and replay the same keys. The harness takes the expected ranking from `fzf --filter`, then checks the text of every screen and the final selection.
 
-Measured on 2026-12-24 with Pulse [e7110b5](https://github.com/moKshagna-p/pulse/commit/e7110b5) on an Apple M3 running macOS 27.2.1, arm64, on battery power. Each pair shows **first run / second run**. Each value is the median of six launches. Frame times run from the keypress to the PTY read that completes the expected screen. Startup includes loading the paths. The cards in the [main README](../README.md) average the two runs. Lower is better in every column.
+Measured on 2026-12-24 with Pulse [2d983e9](https://github.com/moKshagna-p/pulse/commit/2d983e9) on an Apple M3 running macOS 27.2.1, arm64, on battery power. Each pair shows **first run / second run**. Each value is the median of six launches. Frame times run from the keypress to the PTY read that completes the expected screen. Startup includes loading the paths. The cards in the [main README](../README.md) average the two runs. Lower is better in every column.
 
 | Workload | Program | CPU µs/action | Frame p50 µs | Frame p95 µs | Bytes/action | Memory MiB | Startup ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fuzzy search | Pulse | 1795.40 / 1771.73 | 123.85 / 123.61 | 1047.40 / 967.54 | 427.10 / 427.10 | 17.81 / 17.92 | 5.57 / 5.48 |
-| | fzf | 4351.77 / 4353.08 | 697.12 / 684.18 | 2780.54 / 2679.04 | 3275.31 / 3274.40 | 44.39 / 44.17 | 21.28 / 21.08 |
-| Scroll and select | Pulse | 662.35 / 663.08 | 20.44 / 20.58 | 28.85 / 30.21 | 144.53 / 144.53 | 12.19 / 12.23 | 5.57 / 5.58 |
-| | fzf | 249.05 / 257.91 | 91.77 / 91.50 | 284.77 / 298.00 | 1156.46 / 1156.46 | 19.73 / 19.83 | 21.29 / 21.12 |
-| Live preview | Pulse | 1948.43 / 1961.57 | 2339.18 / 2346.71 | 2597.92 / 2602.19 | 180.29 / 180.29 | 9.47 / 9.47 | 7.55 / 7.56 |
-| | fzf | 569.57 / 564.97 | 2803.63 / 2809.65 | 3176.75 / 3149.15 | 2412.79 / 2412.79 | 17.27 / 17.15 | 24.35 / 24.01 |
+| Fuzzy search | Pulse | 1793.37 / 1789.78 | 122.58 / 126.38 | 1013.94 / 986.75 | 427.10 / 427.10 | 18.12 / 18.13 | 5.34 / 5.45 |
+| | fzf | 4461.89 / 4339.94 | 697.07 / 692.70 | 2627.71 / 2839.69 | 3247.55 / 3273.95 | 44.70 / 44.27 | 21.11 / 21.05 |
+| Scroll and select | Pulse | 666.39 / 664.48 | 20.79 / 20.42 | 30.98 / 30.60 | 144.53 / 144.53 | 12.23 / 12.19 | 5.55 / 5.89 |
+| | fzf | 265.37 / 251.34 | 88.65 / 88.56 | 296.83 / 289.67 | 1156.46 / 1156.46 | 19.66 / 19.79 | 21.12 / 21.24 |
+| Live preview | Pulse | 2052.99 / 1982.26 | 2532.94 / 2326.21 | 3602.90 / 3163.38 | 180.29 / 180.29 | 9.48 / 9.48 | 7.84 / 7.57 |
+| | fzf | 591.54 / 573.83 | 2884.93 / 2837.73 | 3401.50 / 3250.23 | 2412.79 / 2412.79 | 17.25 / 17.26 | 24.35 / 24.39 |
 
-The Pulse finder finished frames sooner, started faster, used less memory and wrote fewer bytes in every workload. It also used less CPU while searching. fzf used less CPU when scrolling and previewing.
+The Pulse finder started faster, used less memory, wrote fewer bytes and had a lower median frame time in every workload. It also had a lower p95 when searching and scrolling, and used less CPU while searching. Live preview p95 was close and varied between runs: fzf was lower in the first and Pulse in the second. fzf used less CPU when scrolling and previewing.
 
-Both programs get the same options, input file, terminal size and keys, and either may use every core. The order alternates between launches. Half of the search keys are backspaces, which Pulse answers from saved results. Counting only the typed letters, a separate check over five launches gave a p95 of 1.20 ms for Pulse and 3.25 ms for fzf. fzf is still quicker on some single keys, such as a second letter that leaves the visible rows unchanged.
+Both programs get the same options, input file, terminal size and keys, and either may use every core. The order alternates between launches. Half of the search keys are backspaces, which Pulse answers from saved results. A separate check over five launches counted only the typed letters. Its p95 was 1.3 ms for Pulse and 2.9 ms for fzf on these paths, and 1.2 ms against 2.2 ms on 38,226 real file paths. fzf is still quicker on some single keys, such as a second letter that leaves the visible rows unchanged.
 
-The rankings match on these paths. On other inputs the port can order results differently from fzf, because it scores repeats of the query's first letter differently.
+With default options, the rankings also matched on 300 queries over 40,000 real paths. They can still differ from fzf with options such as `--tiebreak`, `--scheme=path` and `--exact`, with search operators such as `^` and `|`, and on non-ASCII text.
 
 ## Pulse vs bfzf
 

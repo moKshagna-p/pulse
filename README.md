@@ -16,9 +16,9 @@ The same service dashboard built in each framework, at 200×50 on an Apple M3. F
 ### fzf, rebuilt on Pulse
 
 <p>
-  <img src="assets/fzf-startup.svg" width="49%" alt="Startup, launch to first screen, 50,000 paths: Pulse 5.6 ms, fzf 21.2 ms">
-  <img src="assets/fzf-scroll.svg" width="49%" alt="Scrolling, p95 from keypress to finished frame: Pulse 30 µs, fzf 291 µs">
-  <img src="assets/fzf-memory.svg" width="49%" alt="Memory, resident after 60 search keypresses: Pulse 17.9 MiB, fzf 44.3 MiB">
+  <img src="assets/fzf-startup.svg" width="49%" alt="Startup, launch to first screen, 50,000 paths: Pulse 5.7 ms, fzf 21.2 ms">
+  <img src="assets/fzf-scroll.svg" width="49%" alt="Scrolling, p95 from keypress to finished frame: Pulse 31 µs, fzf 293 µs">
+  <img src="assets/fzf-memory.svg" width="49%" alt="Memory, resident after 60 search keypresses: Pulse 18.1 MiB, fzf 44.5 MiB">
   <img src="assets/fzf-typing.svg" width="49%" alt="Typing a search, p95 from keypress to finished frame: Pulse 1.0 ms, fzf 2.7 ms">
 </p>
 
