@@ -21,11 +21,11 @@ if [ "${1:-}" = "--perf" ]; then
         [ "$#" -eq 2 ] || { echo "Usage: bench/run.sh --perf --compare BASELINE.json" >&2; exit 2; }
         scratch=$(mktemp -d)
         trap 'rm -rf "$scratch"' EXIT
-        blood --frozen bench -k viewer.bench_ --samples 9 --min-ms 50 --save "$scratch/current.json"
+        blood --frozen bench -k viewer.bench_ --samples 9 --warmup-ms 250 --min-ms 50 --save "$scratch/current.json"
         python3 bench/regression.py "$2" "$scratch/current.json"
         exit 0
     fi
-    exec blood --frozen bench -k viewer.bench_ --samples 9 --min-ms 50 "$@"
+    exec blood --frozen bench -k viewer.bench_ --samples 9 --warmup-ms 250 --min-ms 50 "$@"
 fi
 if [ "${1:-}" = "--less" ] || [ "${1:-}" = "--fzf" ]; then
     entry=pager
