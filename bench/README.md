@@ -76,6 +76,29 @@ Both programs get the same options, input file, terminal size and keys, and eith
 
 With default options, the rankings also matched on 300 queries over 40,000 real paths. They can still differ from fzf with options such as `--tiebreak`, `--scheme=path` and `--exact`, with search operators such as `^` and `|`, and on non-ASCII text.
 
+### Scan speed with `--bench`
+
+fzf's `--bench` option repeats a `--filter` search without drawing anything and reports the average time. The Pulse finder accepts the same option with whole durations such as `500ms`, `3s` or `1m`.
+
+```sh
+examples/fzf/bin/native --filter abc --bench 3s < /usr/share/dict/words
+bench/run.sh --fzf-scan
+```
+
+The second command builds the finder and compares both programs on the 235,976 words in macOS's `/usr/share/dict/words` and on the 50,000 paths used above. It first checks that both print the same results in the same order. Measured on 2026-12-24 with Pulse [7468c12](https://github.com/moKshagna-p/pulse/commit/7468c12) on the same machine. Each cell shows the average milliseconds per scan as **first run / second run**. Lower is better.
+
+| List | Query | Matches | Pulse | fzf | Pulse, 1 thread | fzf, 1 thread |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Words | `abc` | 1,155 | 0.67 / 0.69 | 0.86 / 0.90 | 3.57 / 3.57 | 5.11 / 5.11 |
+| Words | `a` | 145,445 | 2.04 / 2.02 | 3.44 / 3.52 | 7.22 / 7.25 | 12.30 / 12.33 |
+| Words | `ing` | 10,301 | 0.89 / 0.93 | 1.23 / 1.25 | 4.53 / 4.53 | 7.20 / 7.20 |
+| Words | `zebra` | 9 | 0.52 / 0.55 | 0.56 / 0.58 | 2.79 / 2.79 | 3.21 / 3.22 |
+| Paths | `s` | 50,000 | 0.49 / 0.49 | 1.28 / 1.29 | 1.24 / 1.25 | 4.58 / 4.50 |
+| Paths | `srh` | 50,000 | 1.52 / 1.52 | 3.06 / 3.04 | 6.57 / 6.66 | 13.82 / 13.79 |
+| Paths | `pym49` | 1,623 | 0.23 / 0.23 | 0.34 / 0.34 | 0.75 / 0.75 | 1.52 / 1.53 |
+
+Pulse was faster on every query here. The gap is smallest for `zebra`, where almost every word is rejected and scoring hardly matters.
+
 ## Pulse vs bfzf
 
 Run the [filter comparison](bfzf.py) from the repo root with Git, Blood 0.0.19 and uv.
