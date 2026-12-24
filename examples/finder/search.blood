@@ -36,7 +36,8 @@ fn terms(query: str, o: Options) -> Vec<Term> {
 fn match_line(t: Term, line: str, o: Options, mut cols: Vec<Column>, mut matcher: fuzzy.Matcher, backward: bool) -> Hit {
     let fold = if t.fold { fuzzy.CaseFold.Fold } else { fuzzy.CaseFold.Sensitive }
     if t.kind is .Fuzzy {
-        if !fuzzy.is_subseq(t.text, line, fold) { return Hit { score: -1 } }
+        // score() rejects short lines itself. Longer ones are worth a vectorized look first.
+        if line.len() >= 16 && !fuzzy.is_subseq(t.text, line, fold) { return Hit { score: -1 } }
         if o.v1 || (!t.text.is_empty() && line.len() > 102400 / t.text.len()) {
             return greedy(t.text, line, t.fold, o.scheme, backward)
         }
@@ -154,15 +155,38 @@ fn Finder.search_for(mut s: Finder, query: str) needs { std.tasks.Tasks } {
     for h in found { s.hits.push(h.index.to_u32()) }
 }
 
+// True only when a line certainly lacks an ASCII term, so most lines never reach evaluate().
+// Non-ASCII lines need folding first, but no character folds to more ASCII bytes than it occupies.
+fn lacks(t: Term, line: [u8]) -> bool {
+    let needle: [u8] = t.text
+    let i = 0u64
+    for want in 0u64..needle.len {
+        let left = needle.len - want
+        loop {
+            if i + left > line.len { return true }
+            let raw = line[i]
+            if raw >= 128 { return false }
+            i += 1
+            if (if t.fold { std.text.ascii_lower(raw) } else { raw }) == needle[want] { break }
+        }
+    }
+    false
+}
+
 // Match one span of candidates. Spans run on separate threads and join in input order.
 fn scan(pattern: Vec<Term>, labels: [str], rows: Option<Vec<u32>>, from: u64, to: u64, o: Options, ranked: bool) -> Vec<Hit> {
     let matcher = fuzzy.Matcher.new(o.mode)
     let cols: Vec<Column> = []
     let backward = o.ties.contains("end") && !o.ties.contains("begin")
+    // Every match must contain the first term, unless it is negated or has an alternative.
+    let gate = o.nth.is_empty() && !pattern.is_empty() && pattern[0].kind is .Fuzzy && !pattern[0].negate
+        && std.bytes.is_ascii(pattern[0].text)
+        && (pattern.len() == 1 || !pattern[1].alternative)
     let found: Vec<Hit> = []
     for k in from..to {
         let i = if rows is .Some(some) { some[k].to_u64() } else { k }
         let line = labels[i]
+        if gate && line.len() < 16 && lacks(pattern[0], line) { continue }
         let h = if o.nth.is_empty() { evaluate(pattern, line, o, mut cols, mut matcher, backward) }
             else { evaluate(pattern, fields(line, o.nth, o.delimiter), o, mut cols, mut matcher, backward) }
         if h.score < 0 { continue }
@@ -246,5 +270,27 @@ test "typed, restored and parallel searches rank like a fresh one" {
         }
         assert parts.len() == whole.len()
         for i in 0u64..parts.len() { assert parts[i].index == whole[i].index && parts[i].score == whole[i].score }
+    }
+}
+
+test "early rejection keeps every line that folding could match" {
+    let plain = terms("ks", Options {})[0]
+    for line in ["ks", "KxS", "xkys"] { assert !lacks(plain, line) }
+    for line in ["", "k", "sk", "kkkk"] { assert lacks(plain, line) }
+    provide { std.tasks.PoolTasks } {
+        // Kelvin and long s fold to ASCII. U+023A grows by a byte when lowered.
+        let s = Finder { lines: ["\u{212a}\u{17f}", "Ks", "sk", "\u{23a}"] }
+        for query in ["ks", "\u{2c65}"] {
+            s.search_for(query)
+            for i in 0u64..s.lines.len() {
+                let cols: Vec<Column> = []
+                let matcher = fuzzy.Matcher.new(s.opts.mode)
+                let h = evaluate(terms(query, s.opts), s.lines[i], s.opts, mut cols, mut matcher, false)
+                let listed = false
+                for row in s.hits { if row.to_u64() == i { listed = true } }
+                assert listed == (h.score >= 0)
+            }
+        }
+        assert s.hits == [3u32]
     }
 }

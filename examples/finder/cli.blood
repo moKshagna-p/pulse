@@ -31,6 +31,37 @@ fn Finder.output(s: Finder, index: u64, mut out: std.bytes.Bytes) {
     out.push_byte(if s.opts.print0 { 0u8 } else { 10u8 })
 }
 
+// Like fzf --bench: repeat the scan from scratch and report the timings.
+fn Finder.bench(mut s: Finder, ingestion: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let query = s.opts.query.clone()
+    let runs = 0u64
+    let total = 0u64
+    let low = std.u64.MAX
+    let high = 0u64
+    let first = std.perf.now_ns()
+    while runs == 0 || std.perf.now_ns() - first < s.opts.bench_ns {
+        s.invalidate()
+        s.hits.clear()
+        let start = std.perf.now_ns()
+        s.search_for(query)
+        let took = std.perf.now_ns() - start
+        runs += 1
+        total += took
+        low = std.num.min(low, took)
+        high = std.num.max(high, took)
+    }
+    let items = s.lines.len()
+    let share = hundredths(if items == 0 { 0u64 } else { s.count() * 10000 / items })
+    std.sys.Stdio.write_out("  $runs iterations  avg: ${ms(total / runs)}ms  min: ${ms(low)}ms  max: ${ms(high)}ms  total: ${hundredths(total / 10000000)}s  items: $items  matches: ${s.count()} ($share%)  ingestion: ${ms(ingestion)}ms\n")?
+}
+
+fn ms(ns: u64) -> str { hundredths((ns + 5000) / 10000) }
+
+fn hundredths(n: u64) -> str {
+    let rest = n % 100
+    "${n / 100}.${rest / 10}${rest % 10}"
+}
+
 fn Finder.finish(mut s: Finder) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     if s.opts.print_query || s.query_only {
@@ -193,7 +224,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("Pulse finder (native Blood)\n")?; return 0 }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        std.sys.Stdio.write_out("Usage: finder [OPTIONS] [FILE]\n  -f QUERY filter   -q QUERY initial query   -m multi   --reverse\n  -e exact   +s no sort   +x literal query   -i ignore case   +i case sensitive\n  --preview COMMAND   --read0   --print0   --nth FIELDS   --with-nth FIELDS\n  Tab mark   Enter accept   Esc cancel\n")?
+        std.sys.Stdio.write_out("Usage: finder [OPTIONS] [FILE]\n  -f QUERY filter   --bench 3s time the filter   -q QUERY initial query   -m multi   --reverse\n  -e exact   +s no sort   +x literal query   -i ignore case   +i case sensitive\n  --preview COMMAND   --read0   --print0   --nth FIELDS   --with-nth FIELDS\n  Tab mark   Enter accept   Esc cancel\n")?
         return 0
     }
     let raw = std.sys.Env.var_non_empty("FZF_DEFAULT_OPTS") ?? ""
@@ -212,6 +243,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return 2
     }
     let s = Finder { lines: [], query: pulse.TextInputState.single_line().with_text(opts.query.clone()), opts: move opts }
+    let started = std.perf.now_ns()
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
         let pipe = if std.sys.stdin_stat() is .Some(st) { !(st.kind is .File) } else { true }
         let stream = pipe && !std.sys.Stdio.is_tty(0) && s.opts.file.is_empty() && !s.opts.filter
@@ -225,7 +257,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                 while std.sys.Stdio.read_in(mut input)? > 0 {}
                 std.bytes.Bytes.into_str_lossy(move input)
             }
+        let bench = s.opts.filter && s.opts.bench_ns > 0
+        if bench { s.opts.disabled = true }
         s.load(move data)
+        if bench { s.bench(std.perf.now_ns() - started)?; return 0 }
         if !s.opts.filter && !(s.opts.select_one && s.count() == 1) && !(s.opts.exit_zero && s.count() == 0) {
             if !s.opts.history.is_empty() {
                 let fd = std.os.open(s.opts.history, std.os.O_CREAT | std.os.O_RDWR | std.os.O_CLOEXEC, 384)?

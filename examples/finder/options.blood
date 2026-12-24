@@ -6,6 +6,7 @@ struct Options {
     file: str = ""
     query: str = ""
     filter: bool = false
+    bench_ns: u64 = 0
     v1: bool = false
     exact: bool = false
     extended: bool = true
@@ -129,6 +130,10 @@ fn parse(args: Vec<str>) -> Option<Options> {
                 if value != "v1" && value != "v2" { return .None }
                 o.v1 = value == "v1"
             }
+            else if flag == "--bench" {
+                let .Some(ns) = duration(value) else { return .None }
+                o.bench_ns = ns
+            }
             else if flag == "--history" { o.history = value.clone() }
             else if flag == "--history-size" {
                 o.history_size = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
@@ -219,6 +224,22 @@ fn parse(args: Vec<str>) -> Option<Options> {
         }
     }
     .Some(move o)
+}
+
+// Whole units only: 500ms, 3s or 1m.
+fn duration(value: str) -> Option<u64> {
+    let digits = 0u64
+    while digits < value.len() && value.byte(digits) >= '0' && value.byte(digits) <= '9' { digits += 1 }
+    let unit = value[digits..value.len()]
+    let scale = if unit == "ms" { 1000000u64 } else if unit == "s" { 1000000000u64 } else if unit == "m" { 60000000000u64 } else { return .None }
+    let n = try { std.num.parse_u64(value[0..digits])? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if n > 86400000 { return .None }
+    .Some(n * scale)
+}
+
+test "benchmark durations need a whole number and a unit" {
+    assert duration("500ms") == .Some(500000000) && duration("3s") == .Some(3000000000)
+    for bad in ["", "5", "s", "-1s", "1.5s", "3h"] { assert duration(bad) is .None }
 }
 
 // Split FZF_DEFAULT_OPTS without evaluating shell code or expanding variables.
