@@ -93,7 +93,8 @@ fn score(t: Term, text: str, scheme: Scheme, backward: bool, mut cols: Vec<Colum
             if p + 1 == m && (cur.score > best.score || (backward && cur.score == best.score)) {
                 best = Hit { start: cur.start, end: i + 1, score: cur.score }
             }
-            if cur.score < skip {
+            // fzf restarts the first row at every match instead of keeping a decayed score.
+            if p > 0 && cur.score < skip {
                 cur.gap = true
                 cur.score = skip
                 cur.start = cols[p].start
@@ -220,6 +221,9 @@ test "V2 scoring agrees with upstream on gaps, runs and boundaries" {
         assert d.start == 3 && d.end == 10 && d.score == 80 + 28 + 4 - 4
         assert score_for("fooBarbazz", "fooBarbaz", backward).score == -1
     }
+    // The second r restarts the row even though the first scored higher.
+    assert score_for("ra", "/render/apply", false).score == 32 - 3 + 9
+    assert score_for("ra", "/rende_/apply", false).score == 32 + 18 - 8 + 9
     let first = score_for("ab", "ab ab", false)
     let last = score_for("ab", "ab ab", true)
     assert first.start == 0 && last.start == 3 && first.score == last.score
