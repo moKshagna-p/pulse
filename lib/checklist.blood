@@ -4,7 +4,7 @@ namespace pulse
 /// when changing the surrounding layout or theme.
 pub struct Checklist<T: Lines> {
     priv labels: T
-    priv done: Vec<bool>
+    priv done: Vec<u64>
     priv cursor: TableState = TableState {}
     priv painted: TableState = TableState {}
     priv area: Rect = Rect {}
@@ -13,14 +13,14 @@ pub struct Checklist<T: Lines> {
 }
 
 pub fn Checklist.new<T: Lines>(move labels: T) -> Checklist<T> {
-    let done = Vec.filled<bool>(labels.line_count(), false)
+    let done = Vec.filled<u64>((labels.line_count() + 63) / 64, 0)
     Checklist<T> { labels: move labels, done: move done }
 }
 
-pub fn Checklist.count<T: Lines>(s: Checklist<T>) -> u64 { s.done.len() }
+pub fn Checklist.count<T: Lines>(s: Checklist<T>) -> u64 { s.labels.line_count() }
 
 pub fn Checklist.checked<T: Lines>(s: Checklist<T>, i: u64) -> bool {
-    i < s.count() && s.done[i]
+    i < s.count() && (s.done[i / 64] & (1u64 << (i % 64))) != 0
 }
 
 pub fn Checklist.update<T: Lines>(mut s: Checklist<T>, id: u64, e: Input) -> bool {
@@ -31,7 +31,7 @@ pub fn Checklist.update<T: Lines>(mut s: Checklist<T>, id: u64, e: Input) -> boo
         if !e.click || !handled { return handled }
     }
     let i = s.cursor.selected
-    s.done[i] = !s.done[i]
+    s.done[i / 64] = s.done[i / 64] ^ (1u64 << (i % 64))
     if s.dirty_end == 0 || i < s.dirty_start { s.dirty_start = i }
     if i >= s.dirty_end { s.dirty_end = i + 1 }
     true
@@ -40,8 +40,8 @@ pub fn Checklist.update<T: Lines>(mut s: Checklist<T>, id: u64, e: Input) -> boo
 fn Checklist.mark<T: Lines>(s: Checklist<T>, mut f: Frame, i: u64, label: bool) {
     let row = Rect { y: s.area.y + (i - s.cursor.offset), h: 1, ..s.area }
     let prefix = if i == s.cursor.selected {
-        if s.done[i] { "> [x] " } else { "> [ ] " }
-    } else if s.done[i] { "  [x] " } else { "  [ ] " }
+        if s.checked(i) { "> [x] " } else { "> [ ] " }
+    } else if s.checked(i) { "  [x] " } else { "  [ ] " }
     f.text(row.cols(6), prefix, f.theme.text)
     if label { f.text(row, s.labels.line_at(i), f.theme.text) }
 }
@@ -74,4 +74,19 @@ pub fn Checklist.draw<T: Lines>(mut s: Checklist<T>, mut f: Frame, id: u64, area
     }
     s.painted = s.cursor
     s.dirty_end = 0
+}
+
+test "checklist bits stay independent across word boundaries" {
+    let names = Vec.new<str>()
+    for i in 0u64..130 { names.push("$i") }
+    let list = Checklist.new(move names)
+    let f = Frame.new(12, 130)
+    list.draw(mut f, 1, f.area(), true)
+    for i in [0u64, 63, 64, 127, 129, 64] {
+        assert list.update(1, Input { target: 1, click: true, y: i })
+    }
+    assert list.count() == 130 && !list.checked(130)
+    for i in 0u64..130 {
+        assert list.checked(i) == (i == 0 || i == 63 || i == 127 || i == 129)
+    }
 }

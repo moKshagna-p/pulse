@@ -21,24 +21,30 @@ pub fn TextLines.new(move text: str) -> TextLines {
     let bytes: [u8] = text
     let breaks = std.bytes.count_byte(bytes, 10)
     let offsets = Vec.with_capacity<u64>(breaks + 2)
-    let at = 0u64
     offsets.push(0)
+    index_chunk(mut offsets, bytes, 0, breaks)
+    TextLines { text: move text, offsets: move offsets }
+}
+
+@inline(always)
+fn index_chunk(mut offsets: Vec<u64>, bytes: [u8], start: u64, breaks: u64) {
+    let at = 0u64
+    let limit = offsets.len() + breaks
     // Collect every newline in a block before loading the next one.
-    while offsets.len() <= breaks && bytes.len - at >= 32 {
+    while offsets.len() < limit && bytes.len - at >= 32 {
         let block = std.simd.u8x32.load(bytes, at)
         let mask = (block == 10u8).bitmask()
         while mask != 0 {
-            offsets.push(at + mask.trailing_zeros().to_u64() + 1)
+            offsets.push(start + at + mask.trailing_zeros().to_u64() + 1)
             mask = mask & (mask - 1)
         }
         at += 32
     }
-    while offsets.len() <= breaks {
+    while offsets.len() < limit {
         at = std.bytes.find_byte(bytes, at, bytes.len, 10) + 1
-        offsets.push(at)
+        offsets.push(start + at)
     }
-    if offsets[breaks] != bytes.len { offsets.push(bytes.len) }
-    TextLines { text: move text, offsets: move offsets }
+    if offsets[limit - 1] != start + bytes.len { offsets.push(start + bytes.len) }
 }
 
 impl Lines for TextLines {
@@ -107,19 +113,17 @@ pub fn TextLines.append(mut rows: TextLines, chunk: str) -> u64 {
     }
     let first = rows.offsets.len() - 1
     std.text.push(mut rows.text, chunk)
-    let at = 0u64
-    while at < chunk.len() {
-        let end = std.bytes.find_byte(chunk, at, chunk.len(), 10)
-        at = if end == chunk.len() { end } else { end + 1 }
-        rows.offsets.push(start + at)
-    }
+    let bytes: [u8] = chunk
+    let breaks = std.bytes.count_byte(bytes, 10)
+    rows.offsets.reserve(breaks + 1)
+    index_chunk(mut rows.offsets, bytes, start, breaks)
     first
 }
 
 test "appending split rows preserves the same index as one read" {
     let rows = TextLines.new("")
     let text = ""
-    for chunk in ["a", "b\r", "\n\n", "京", "", "都\nlast", "\n"] {
+    for chunk in ["a", "b\r", "\n\n", "京", "", "都\nlast", "\n", "東京\n0123456789012345678901234567890\n\nmore rows\nend"] {
         let _first = rows.append(chunk)
         std.text.push(mut text, chunk)
         let expected = TextLines.new(text.clone())

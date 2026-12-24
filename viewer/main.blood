@@ -36,6 +36,7 @@ fn run(mut h: terminal.Host, lines: pulse.TextLines) -> u8 needs { terminal.Host
     }
 }
 
+@cold
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let args = std.os.args()
     let usage = "Usage: pulse [--fast | --mmap | --find | --outline | --follow | --markdown | --code | --diff] FILE (map immutable files only)\n       pulse --tasks FILE | --services | --async | --demo | --ops | --kit | --gallery\n       pulse -  (stream stdin)\nLog keys: / search, f filter, n next, Esc clear, j/k scroll, d/u page, g/G first/last, q quit\n"
@@ -59,35 +60,36 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         std.sys.Stdio.write_out(usage)?
         return 2
     }
+    let caps = Option<terminal.Caps>.Some(terminal.caps_from_env())
     provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
         if args.len() == 1 && args[0] == "--async" {
             provide { std.tasks.PoolTasks } {
-                return pulse.run_tasks(AsyncDemo {}, async_draw, async_update, async_message)
+                return pulse.run_tasks(AsyncDemo {}, async_draw, async_update, async_message, caps)
             }
         }
         if args.len() == 1 && args[0] == "--gallery" {
             let gallery = Gallery {}
-            return pulse.run(mut gallery, gallery_draw, gallery_update)
+            return pulse.run(mut gallery, gallery_draw, gallery_update, caps)
         }
         if args.len() == 1 && args[0] == "--kit" {
             let app = Kit {}
-            return pulse.run(mut app, kit_draw, kit_update)
+            return pulse.run(mut app, kit_draw, kit_update, caps)
         }
         if args.len() == 1 && args[0] == "--ops" {
             let app = OpsView {}
-            return pulse.run(mut app, ops_draw, ops_update)
+            return pulse.run(mut app, ops_draw, ops_update, caps)
         }
         if args.len() == 1 && args[0] == "--services" {
             let tick = 0u64
-            return pulse.run_full(mut tick, services_draw, services_update)
+            return pulse.run_full(mut tick, services_draw, services_update, caps)
         }
         if tasks {
             let state = pulse.Checklist.new(pulse.TextLines.new(std.sys.Fs.read_text(args[1])?))
-            return pulse.run(mut state, tasks_draw, tasks_update)
+            return pulse.run(mut state, tasks_draw, tasks_update, caps)
         }
         if !fast && args[0] == "--demo" {
             let demo = Demo {}
-            return pulse.run(mut demo, dashboard, change)
+            return pulse.run(mut demo, dashboard, change, caps)
         }
         if mapped {
             let map = std.os.mmap_ro(args[1])?
@@ -97,7 +99,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
                 { mut log, move e =>
                     log.key(bytes, e.key, e.area.h)
                     e.key != 113 && e.key != terminal.KEY_ESCAPE
-                })
+                }, caps)
             std.ReadMap.close(move map)?
             return code
         }
@@ -118,12 +120,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         let text = if follow { "" } else { std.sys.Fs.read_text(path)? }
         if format == .Markdown {
             let logs = Logs { lines: pulse.TextLines.new(""), format, source: move text }
-            return pulse.run(mut logs, markdown_draw, update)
+            return pulse.run(mut logs, markdown_draw, update, caps)
+        }
+        if format == .Plain && !find && !outline && !fast && !follow {
+            let logs = Logs { lines: pulse.TextLines.new(""), source: move text }
+            return pulse.run_full(mut logs, draw, update, caps)
         }
         let lines = pulse.TextLines.new(move text)
         if find || outline {
             let browser = browser_for(move lines, outline)
-            return pulse.run_full(mut browser, browse, navigate)
+            return pulse.run_full(mut browser, browse, navigate, caps)
         }
         if !fast {
             let logs = Logs { lines: move lines, format, path: if follow { path.clone() } else { "" }, tail: follow, live: follow }
@@ -133,7 +139,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
                 let status = terminal.Host.close(move host)
                 return if status == 0 { result } else { 1u8 }
             }
-            return pulse.run_full(mut logs, draw, update)
+            return pulse.run_full(mut logs, draw, update, caps)
         }
         let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
         let code = if h.is_tty() { run(mut h, lines) } else { 2u8 }

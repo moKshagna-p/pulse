@@ -5,6 +5,7 @@ struct Logs {
     view: pulse.Viewport = pulse.Viewport {}
     format: pulse.Format = .Plain
     source: str = ""
+    page: pulse.MappedLog = pulse.MappedLog.new()
     markdown: Option<pulse.Markdown> = .None
     live: bool = false
     path: str = ""
@@ -52,6 +53,16 @@ fn Logs.search_from(mut s: Logs, first: u64) {
 
 fn draw(s: Logs, mut f: pulse.Frame) {
     let area = f.area()
+    if s.format == .Plain && !s.source.is_empty() {
+        let _focus = f.register(1, area)
+        let at = s.page.offset()
+        while area.h > 0 && at < s.source.len() {
+            let start = at
+            let end = std.bytes.next_line(s.source, mut at)
+            f.text(area.rows(1), s.source[start..end], f.theme.text)
+        }
+        return
+    }
     let active = s.editing || !s.query.is_empty()
     let body = area.rows(if (active || s.error) && area.h > 0 { area.h - 1 } else { area.h })
     let v = s.view
@@ -78,18 +89,33 @@ fn draw(s: Logs, mut f: pulse.Frame) {
 }
 
 fn update(mut s: Logs, move e: pulse.Input) -> bool {
+    // Plain snapshots need random access only when search or filtering begins.
+    if s.format == .Plain && !s.source.is_empty() {
+        if e.key == 'q' || e.key == terminal.KEY_ESCAPE { return false }
+        s.page.key(s.source, e.key, e.area.h)
+        if e.key != '/' && e.key != 'f' { return true }
+        s.view.top = std.bytes.count_byte(s.source[0..s.page.offset()], 10)
+        s.lines = pulse.TextLines.new(std.mem.replace(mut s.source, ""))
+    }
     s.view.height = e.area.h
     if (s.editing || !s.query.is_empty()) && e.area.h > 0 { s.view.height -= 1 }
     s.view.seek(if s.tail { s.count() } else { s.view.top }, s.count())
     if e.key == terminal.KEY_ESCAPE && (s.editing || !s.query.is_empty()) {
         s.editing = false
         s.query = ""
-        s.search()
+        s.hits = []
+        s.current = 0
     } else if s.editing {
+        let narrow = !s.query.is_empty() && e.key != terminal.KEY_BACKSPACE
         if e.key == terminal.KEY_ENTER { s.editing = false }
         else if e.edit(1, mut s.query) {
             s.current = 0
-            s.search()
+            // Appending a scalar cannot add matches. Dense results favor a sequential scan.
+            if narrow && s.hits.len() < s.rows().line_count() / 2 {
+                let matches = std.mem.replace(mut s.hits, [])
+                matches.retain({ i => s.rows().line_at(i).contains(s.query) })
+                s.hits = move matches
+            } else { s.search() }
             s.view.seek(if s.filter || s.hits.is_empty() { 0u64 } else { s.hits[0] }, s.count())
         }
     } else if e.key == 'q' || e.key == terminal.KEY_ESCAPE { return false }
@@ -135,4 +161,33 @@ test "markdown search indexes rendered content and reflows on resize" {
     markdown_draw(mut s, mut narrow, true)
     assert s.rows().line_count() > 1 && s.hits.len() == 1
     assert s.rows().line_at(s.hits[0]).contains("bravo")
+}
+
+test "unindexed snapshots match indexed scrolling, resize and search" {
+    let text = "one\r\n\n東京\nthree\nfour\nfive\nsix\r"
+    let lazy = Logs { lines: pulse.TextLines.new(""), source: text.clone() }
+    let eager = Logs { lines: pulse.TextLines.new(text) }
+    for key in [0u32, 106, 100, 71, 117, 107, 103, 106, 47, 111, terminal.KEY_ENTER, 110, terminal.KEY_ESCAPE, 102, 105] {
+        let h = if key == 71 { 4u16 } else { 2u16 }
+        let a = pulse.Frame.new(20, h)
+        let b = pulse.Frame.new(20, h)
+        let e = pulse.Input { target: 1, key, area: a.area() }
+        assert update(mut lazy, e) && update(mut eager, e)
+        draw(lazy, mut a)
+        draw(eager, mut b)
+        assert a.matches(b)
+    }
+    assert lazy.source.is_empty() && lazy.hits == eager.hits
+}
+
+test "extending a Unicode filter narrows prior hits and deletion restores them" {
+    let s = Logs { lines: pulse.TextLines.new("京\n京都\n大阪\na\nb\nc") }
+    for key in [102u32, 0x4eac, 0x90fd, 0x5e02, terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE, terminal.KEY_ESCAPE] {
+        assert update(mut s, pulse.Input { key, target: 1, area: pulse.Rect { h: 3 } })
+        let expected = Vec.new<u64>()
+        for i in 0u64..s.lines.line_count() {
+            if !s.query.is_empty() && s.lines.line_at(i).contains(s.query) { expected.push(i) }
+        }
+        assert s.hits == expected
+    }
 }
