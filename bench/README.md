@@ -99,6 +99,25 @@ The second command builds the finder and compares both programs on the 235,976 w
 
 Pulse was faster on every query here. The gap is smallest for `zebra`, where almost every word is rejected and scoring hardly matters.
 
+#### The command from fzf's manual
+
+fzf's manual gives this example, which the Search speed card uses:
+
+```sh
+cat /usr/share/dict/words | fzf --filter abc --bench 10s
+```
+
+Each program ran it three times on the same machine and commit, in alternating order. Memory is the peak resident size from `/usr/bin/time -l`. fzf has no benchmark for whole-program memory, so the table also shows the same search run once without `--bench`. Repeating the search raises fzf's peak.
+
+| | Pulse | fzf |
+| --- | ---: | ---: |
+| Average scan ms, three runs | 0.66 / 0.67 / 0.67 | 0.84 / 0.86 / 0.90 |
+| Peak MiB, one search | 12.6 | 25.3 |
+| Peak MiB, 10 s of `--bench` | 12.8 | 47.8 |
+| Reading the list through the pipe, ms | 115 / 102 / 104 | 91 / 93 / 92 |
+
+Both print the same 1,155 words in the same order. fzf read the list slightly faster.
+
 ## Pulse vs bfzf
 
 Run the [filter comparison](bfzf.py) from the repo root with Git, Blood 0.0.19 and uv.
