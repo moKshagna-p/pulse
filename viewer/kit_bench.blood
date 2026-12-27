@@ -2,8 +2,17 @@ namespace viewer
 
 // Isolate selection updates from PTY scheduling, scrolling and initial layout.
 pub fn bench_kit_selection(mut b: std.perf.Bencher) -> u64 {
+    selection_bench(mut b, pulse.Theme {})
+}
+
+pub fn bench_kit_selection_blood(mut b: std.perf.Bencher) -> u64 {
+    selection_bench(mut b, pulse.Theme.blood())
+}
+
+fn selection_bench(mut b: std.perf.Bencher, theme: pulse.Theme) -> u64 {
     let app = Kit {}
     let f = pulse.Frame.new(120, 200)
+    f.theme = theme
     f.begin()
     kit_draw(mut app, mut f, true)
     let sum = 0u64

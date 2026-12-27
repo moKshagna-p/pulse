@@ -11,12 +11,14 @@ struct Gallery {
     value: u64 = 50
     slider: pulse.Slider = pulse.Slider.new(50, 5)
     inspect: bool = false
-    alternate: bool = false
+    palette: u8 = 0
 }
 
 fn gallery_draw(mut s: Gallery, mut f: pulse.Frame, full: bool) {
-    if !full { f.begin() }
-    f.theme = if s.alternate { pulse.Theme.amber() } else { pulse.Theme {} }
+    let previous = f.theme.text
+    f.theme = if s.palette == 1 { pulse.Theme.amber() }
+        else if s.palette == 2 { pulse.Theme.blood(f.screen.look.depth) } else { pulse.Theme {} }
+    if !full || previous != f.theme.text { f.begin() }
     f.interval_ms = if s.selected == 7 || s.notice.remaining_ms > 0 { 50u32 } else { 0u32 }
     let page = f.area()
     if page.w < 42 || page.h < 10 {
@@ -93,7 +95,7 @@ fn gallery_update(mut s: Gallery, move e: pulse.Input) -> bool {
     else if e.key == 107 || e.key == terminal.KEY_UP { s.selected = (s.selected + n - 1) % n }
     else if e.click && e.target == 1 && e.y < n { s.selected = e.y }
     else if e.key == 116 {
-        s.alternate = !s.alternate
+        s.palette = (s.palette + 1) % 3
         s.notice = pulse.Notification { message: "Theme changed", kind: .Ok, remaining_ms: 1500 }
     }
     else if e.key == 32 || e.activates(2) {
@@ -115,7 +117,15 @@ test "gallery cycles previews, responds to clicks and changes themes" {
     assert gallery_update(mut s, pulse.Input { click: true, target: 1, y: 2 })
     assert gallery_update(mut s, pulse.Input { key: 32 })
     assert gallery_update(mut s, pulse.Input { key: 116 })
-    assert s.selected == 2 && s.value == 0 && s.alternate
+    assert s.selected == 2 && s.value == 0 && s.palette == 1
+    assert gallery_update(mut s, pulse.Input { key: 116 })
+    gallery_draw(mut s, mut f, false)
+    assert f.theme == pulse.Theme.blood()
+    assert gallery_update(mut s, pulse.Input { key: 116 })
+    f.begin()
+    gallery_draw(mut s, mut f, true)
+    assert (f.theme == pulse.Theme {})
+    assert terminal.cell_style(f.screen.grid, 79, 0) == terminal.default_style()
     assert !gallery_update(mut s, pulse.Input { key: 113 })
 }
 
