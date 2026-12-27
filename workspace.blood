@@ -11,6 +11,7 @@ Workspace {
         "examples/grocery",
         "examples/finder",
         "examples/fzf",
-        "examples/git"
+        "examples/git",
+        "examples/files"
     ]
 }

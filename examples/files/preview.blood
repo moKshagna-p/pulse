@@ -1,0 +1,161 @@
+namespace files
+
+struct Request { id: u64, dir: str, parent: Option<std.sys.FileId>, name: str, kind: std.sys.FileKind, hidden: bool }
+struct Preview { id: u64 = 0, lines: Vec<str> = [], picture: Option<pulse.Picture> = .None }
+
+fn read_preview(job: Request, cancelled: () -> bool) -> Preview needs { std.os.Libc } {
+    let result = Preview { id: job.id }
+    try {
+        let parent = std.os.DirFd.open_dir_nofollow(job.dir)?
+        defer std.os.DirFd.close_quiet(move parent)
+        if job.parent != .Some(identity(parent)?) { fail std.os.Errno { code: std.os.EINVAL } }
+        if job.kind == .Dir {
+            let dir = parent.open_dir_at_nofollow(job.name)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let cursor = std.os.DirCursor.new()
+            let buf = std.bytes.Bytes.new()
+            let entries: Vec<std.sys.DirEntry> = []
+            let exhausted = false
+            for _ in 0..1024 {
+                if cancelled() { return Preview {} }
+                let .Some(ent) = cursor.next(dir, mut buf, 32768)? else { exhausted = true; break }
+                let name = std.text.from_utf8_lossy(buf.view_of()[ent.name_off..ent.name_off+ent.name_len])
+                if name == "." || name == ".." || (!job.hidden && name.starts_with(".")) { continue }
+                let kind: std.sys.FileKind = if ent.dtype == 4 { std.sys.FileKind.Dir } else if ent.dtype == 10 { .Symlink } else { .File }
+                entries.push(std.sys.DirEntry { name, kind, hidden: false })
+                if entries.len() == 256 { break }
+            }
+            entries.sort_by(|a,b| std.text.cmp(a.name, b.name))
+            for child in visible_entries(entries, job.hidden, 256) {
+                result.lines.push(label(child))
+            }
+            if result.lines.is_empty() { result.lines.push(if exhausted { "Empty folder" } else { "Preview limit reached" }) }
+        } else if job.kind == .File {
+            let file = parent.open_at_bytes(job.name, std.sys.open_flags(.ReadNonBlockNoFollow), 0)?
+            defer std.os.close_quiet(move file)
+            let st = std.sys.stat_meta(file.fstat()?)
+            if st.kind != .File { fail std.os.Errno { code: std.os.EINVAL } }
+            let size = st.len
+            if size > 8388608 { result.lines.push("$size bytes · large file"); return result }
+            if cancelled() { return Preview {} }
+            let bytes = std.bytes.Bytes.new()
+            while bytes.len() < size {
+                if bytes.read_from_fd_upto(file, std.num.min(65536u64, size-bytes.len()))? == 0 { break }
+                if cancelled() { return Preview {} }
+            }
+            if cancelled() { return Preview {} }
+            let caps = image.Caps { max_pixels: 16000000 }
+            let header = try image.inspect(bytes.view_of(), caps)
+            if header is .Err(.PixelLimit { .. }) { result.lines.push("Image too large"); return result }
+            if header is .Ok(_) {
+                if cancelled() { return Preview {} }
+                result.picture = .Some(pulse.decode_picture(bytes.view_of(), caps, cancelled)?)
+            } else if bytes.len() > 65536 { result.lines.push("${bytes.len()} bytes · large file") }
+            else {
+                let text = bytes.to_str()?
+                if text.contains("\x00") { result.lines.push("Binary file") }
+                else if text.is_empty() { result.lines.push("Empty file") }
+                else { result.lines = text.lines() }
+            }
+        } else if job.kind == .Symlink {
+            let buf = [0u8; 4096]
+            let n = std.os.readlinkat(parent, job.name, mut buf)?
+            result.lines.push("→ ${std.text.from_utf8_lossy(buf[0..n])}")
+        } else { result.lines.push("Special file") }
+    } catch {
+        std.os.Errno { .. } => result.lines.push("Preview unavailable"),
+        std.Malformed { .. } => result.lines.push("Binary or non-UTF-8 file"),
+        image.Error.Malformed => result.lines.push("Invalid image"),
+        image.Error.PixelLimit { .. } => result.lines.push("Image too large"),
+        image.Error.Unsupported => result.lines.push("Cannot decode image"),
+    }
+    result
+}
+
+fn worker(waker: terminal.Waker, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Preview>, current: std.sync.Atomic<u64>) needs { std.os.Libc, terminal.TermWakeSys } {
+    loop {
+        let job = try { requests.recv()? } catch { std.sync.ChannelClosed {} => return }
+        if current.load(.Acquire) != job.id { continue }
+        let result = read_preview(job, { => current.load(.Acquire) != job.id })
+        if current.load(.Acquire) != job.id { continue }
+        let _ = replies.try_recv()
+        let _ = replies.try_send(move result)
+        let _ = waker.wake()
+    }
+}
+
+test "files decodes PNG and paints two pixel rows in one cell" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dir = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let pic = image.Image { w: 1, h: 2, pixels: [255,0,0,255, 0,0,255,255] }
+        std.sys.Fs.write("$root/sample.png", image.png_encode(pic)?)?
+        let result = read_preview(Request { id: 2, dir: root.clone(), parent: .Some(identity(dir)?), name: "sample.png", kind: .File, hidden: false }, { => false })
+        assert result.id == 2
+        assert result.picture is .Some(_)
+        if result.picture is .Some(decoded) {
+            let f = pulse.Frame.new(1, 1)
+            f.image(f.area(), decoded.at(0))
+            let expected = pulse.Frame.new(1, 1)
+            terminal.put_char(mut expected.screen.grid, 0, 0, std.text.Char(9600), terminal.style_fg_bg(terminal.rgb(255, 0, 0), terminal.rgb(0, 0, 255)))
+            assert f.matches(expected)
+        }
+    }
+}
+
+test "files reports oversized images before decoding" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dir = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.sys.Fs.write("$root/huge.gif", b"GIF89a\xff\xff\xff\xff\x00\x00\x00")?
+        let result = read_preview(Request { id: 3, dir: root.clone(), parent: .Some(identity(dir)?), name: "huge.gif", kind: .File, hidden: false }, { => false })
+        assert result.lines[0] == "Image too large"
+    }
+}
+
+test "files abandons a superseded preview before image decode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dir = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let pic = image.Image { w: 1, h: 1, pixels: [255,0,0,255] }
+        std.sys.Fs.write("$root/sample.png", image.png_encode(pic)?)?
+        let job = Request { id: 1, dir: root.clone(), parent: .Some(identity(dir)?), name: "sample.png", kind: .File, hidden: false }
+        let checks = 0u64
+        let result = read_preview(job, { => checks += 1; checks == 3 })
+        assert checks == 3 && result.id == 0 && result.picture is .None
+    }
+}
+
+test "files preview rejects a replaced parent and bounds directory work" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.create_dir("$root/listed")?
+        std.sys.Fs.create_dir("$root/listed/items")?
+        std.sys.write_text("$root/listed/items/one", "1")?
+        let s = Browser {}
+        defer close_browser(move s)
+        assert load(mut s, "$root/listed", "items")
+        let job = request(s)
+        assert read_preview(job, { => false }).lines[0] == "one"
+        assert read_preview(job, { => true }).id == 0
+        std.sys.Fs.remove("$root/listed/items/one")?
+        assert read_preview(job, { => false }).lines[0] == "Empty folder"
+        for i in 0..1025 { std.sys.write_text("$root/listed/items/.$i", "")? }
+        assert read_preview(job, { => false }).lines[0] == "Preview limit reached"
+        std.sys.Fs.rename("$root/listed", "$root/old")?
+        std.sys.Fs.create_dir("$root/listed")?
+        std.sys.Fs.create_dir("$root/listed/items")?
+        assert read_preview(job, { => false }).lines[0] == "Preview unavailable"
+    }
+}

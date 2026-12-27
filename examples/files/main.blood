@@ -1,0 +1,421 @@
+namespace files
+
+struct Browser {
+    dir: str = ""
+    parent: str = ""
+    siblings: Vec<std.sys.DirEntry> = []
+    rows: Vec<std.sys.DirEntry> = []
+    selected: u64 = 0
+    hidden: bool = false
+    generation: u64 = 0
+    gallery: pulse.Gallery = pulse.Gallery {}
+    deadline: u64 = 0
+    preview: Preview = Preview {}
+    marked: Vec<bool> = []
+    count: u64 = 0
+    dir_fd: Option<std.os.DirFd> = .None
+    source_dir: str = ""
+    source_fd: Option<std.os.DirFd> = .None
+    sources: Vec<Source> = []
+    notice: str = ""
+    prompt: str = ""
+    input: pulse.TextInputState = pulse.TextInputState.single_line()
+}
+
+fn listing(dir: str, hidden: bool) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    visible_entries(std.sys.Fs.list(dir)?, hidden)
+}
+
+fn visible_entries(entries: Vec<std.sys.DirEntry>, hidden: bool, limit: u64 = std.u64.MAX) -> Vec<std.sys.DirEntry> {
+    let rows: Vec<std.sys.DirEntry> = []
+    for folders in [true, false] {
+        for entry in entries {
+            if (entry.kind == .Dir) != folders { continue }
+            if !hidden && (entry.hidden || entry.name.starts_with(".")) { continue }
+            rows.push(entry.clone())
+            if rows.len() == limit { return rows }
+        }
+    }
+    rows
+}
+
+fn label(entry: std.sys.DirEntry) -> str {
+    let suffix = match entry.kind { .Dir => "/", .Symlink => "@", _ => "" }
+    "${entry.name}$suffix"
+}
+
+fn invalidate(mut s: Browser) {
+    s.generation += 1
+    s.preview = Preview {}
+}
+
+fn request(s: Browser) -> Request needs { std.os.Libc } {
+    let entry = s.rows[s.selected]
+    let parent: Option<std.sys.FileId> = if s.dir_fd is .Some(dir) { (try identity(dir)).ok() } else { .None }
+    Request { id: s.generation, dir: s.dir.clone(), parent, name: entry.name.clone(), kind: entry.kind, hidden: s.hidden }
+}
+
+fn locate(rows: Vec<std.sys.DirEntry>, name: str) -> u64 {
+    for i in 0u64..rows.len() { if rows[i].name == name { return i } }
+    0
+}
+
+fn load(mut s: Browser, dir: str, select: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let entries = try { load_entries(dir, mut s.dir_fd)? } catch {
+        std.os.Errno { .. } => { s.notice = "Cannot open $dir"; return false },
+    }
+    let rows = visible_entries(entries, s.hidden)
+    s.dir = dir.clone()
+    s.parent = try { std.path.parent_in(std.path.host_flavor(), dir)? } catch { std.NotFound {} => dir.clone() }
+    s.siblings = try { listing(s.parent, s.hidden)? } catch { std.sys.IoError { .. } => [] }
+    s.marked.clear()
+    s.count = 0
+    for _row in rows { s.marked.push(false) }
+    s.rows = move rows
+    s.selected = locate(s.rows, select)
+    invalidate(mut s)
+    true
+}
+
+fn leaf(path: str) -> str {
+    try { std.path.file_name_in(std.path.host_flavor(), path)? } catch { std.NotFound {} => "/" }
+}
+
+fn submit(mut s: Browser) needs { std.sys.Fs, std.os.Libc } {
+    let name = s.input.text()
+    if s.prompt == "Find" {
+        for i in 0u64..s.rows.len() {
+            if s.rows[i].name.contains(name) {
+                s.selected = i
+                s.prompt = ""
+                invalidate(mut s)
+                return
+            }
+        }
+        s.notice = "No match"
+        return
+    }
+    let invalid_win = std.path.host_flavor() == .Windows && (name.contains("\\") || name.contains(":"))
+    if invalid_win || name.trim().is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\x00") {
+        s.notice = "Enter one folder name"
+        return
+    }
+    try {
+        let dst = checked_dir(s.dir, s.dir_fd)?
+        defer std.os.DirFd.close_quiet(move dst)
+        dst.mkdir_at_bytes(name, 0o777)?
+    } catch {
+        std.os.Errno { .. } => { s.notice = "Cannot create folder · check name and permissions"; return },
+    }
+    s.prompt = ""
+    if name.starts_with(".") { s.hidden = true }
+    let dir = s.dir.clone()
+    if load(mut s, dir, name) { s.notice = "Created $name" }
+}
+
+fn paste(mut s: Browser) needs { std.sys.Fs, std.os.Libc } {
+    if s.sources.is_empty() { s.notice = "Select files with y first"; return }
+    let dir = s.dir.clone()
+    let leftover = false
+    let copied = 0u64
+    let skipped = 0u64
+    let failed = 0u64
+    let last = ""
+    for source in s.sources {
+        try {
+            copy_entry(s, source, mut leftover)?
+            last = source.name.clone()
+            copied += 1
+        } catch {
+            std.os.Errno { code } => if code == std.os.EEXIST { skipped += 1 } else { failed += 1 },
+        }
+    }
+    if copied == 0 || load(mut s, dir, last) {
+        s.notice = "Copied $copied · skipped $skipped · failed $failed"
+    }
+    if leftover { s.notice = "${s.notice} · temporary files may remain" }
+}
+
+fn update(mut s: Browser, e: pulse.Input) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let k = e.key
+    if k == 'c' && (e.mods & terminal.MOD_CTRL) != 0 { return false }
+    if k == 0 { return true }
+    if e.area.w < 26 || e.area.h < 7 { return k != 'q' && k != terminal.KEY_ESCAPE }
+    s.notice = ""
+    if !s.prompt.is_empty() {
+        if k == terminal.KEY_ESCAPE { s.prompt = "" }
+        else if k == terminal.KEY_ENTER { submit(mut s) }
+        else { let _action = s.input.update(1, e.area, e) }
+        return true
+    }
+    if (e.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0 { return true }
+    if k == 'q' || k == terminal.KEY_ESCAPE { return false }
+    if s.preview.picture is .Some(_) && s.gallery.key(k, 1, std.perf.now_ns()/1000000) { return true }
+    let n = s.rows.len()
+    let name = if n == 0 { "" } else { s.rows[s.selected].name.clone() }
+    let old = s.selected
+    if k == '/' || k == 'a' {
+        s.input.clear()
+        s.prompt = if k == '/' { "Find" } else { "New folder" }
+    } else if k == 'h' || k == terminal.KEY_LEFT {
+        let parent = s.parent.clone()
+        let current = leaf(s.dir)
+        let _ok = load(mut s, parent, current)
+    } else if k == '.' || k == 'r' {
+        let dir = s.dir.clone()
+        if k == '.' { s.hidden = !s.hidden }
+        if !load(mut s, dir, name) && k == '.' { s.hidden = !s.hidden }
+    } else if k == 'p' { paste(mut s) }
+    else if n > 0 {
+        if k == 'l' || k == terminal.KEY_RIGHT || k == terminal.KEY_ENTER {
+            if s.rows[old].kind == .Dir {
+                let path = std.path.join_in(std.path.host_flavor(), s.dir, name)
+                let _ok = load(mut s, path, "")
+            }
+        } else if k == ' ' {
+            if s.rows[old].kind != .File { s.notice = "Mark regular files only"; return true }
+            s.marked[old] = !s.marked[old]
+            if s.marked[old] { s.count += 1 } else { s.count -= 1 }
+            if old + 1 < n { s.selected += 1; invalidate(mut s) }
+        } else if k == 'y' {
+            if s.count == 0 && s.rows[old].kind != .File { s.notice = "Only regular files can be copied"; return true }
+            try { yank(mut s)? } catch {
+                std.os.Errno { .. } => { s.notice = "Cannot select files · refresh directory"; return true },
+            }
+            s.notice = "Yanked ${s.sources.len()} · p to copy"
+        } else {
+            if k == 'j' || k == terminal.KEY_DOWN { s.selected = std.num.min(old + 1, n - 1) }
+            else if k == 'k' || k == terminal.KEY_UP { if old > 0 { s.selected -= 1 } }
+            else if k == 'g' { s.selected = 0 }
+            else if k == 'G' { s.selected = n - 1 }
+            if old != s.selected { invalidate(mut s) }
+        }
+    }
+    true
+}
+
+fn pane(mut f: pulse.Frame, area: pulse.Rect, title: str) -> pulse.Rect {
+    let inner = f.block(area, "", .Single, f.theme.edge(), f.theme.text)
+    f.text(area.inset(1, 0), " $title ", f.theme.accent)
+    inner
+}
+
+fn draw_list(mut f: pulse.Frame, rect: pulse.Rect, rows: Vec<std.sys.DirEntry>, selected: u64, marked: Vec<bool> = []) {
+    let area = rect
+    if rows.is_empty() { f.text(area.rows(1), "Empty", f.theme.muted); return }
+    let start = if selected >= area.h { selected + 1 - area.h } else { 0u64 }
+    for i in start..std.num.min(start + area.h, rows.len()) {
+        let row = area.rows(1)
+        let style = if i == selected { f.theme.active } else if rows[i].kind == .Dir { f.theme.accent } else { f.theme.text }
+        if i == selected { terminal.clear_rect(mut f.screen.grid, terminal.rect(row.x, row.y, row.w, 1), style) }
+        if !marked.is_empty() && marked[i] { f.text(row.cols(2), "✓", style) }
+        f.text(row, label(rows[i]), style)
+    }
+}
+
+fn draw(mut s: Browser, mut f: pulse.Frame) {
+    s.deadline = 0
+    let body = f.area()
+    if body.w < 26 || body.h < 7 { f.text(body, "Resize to 26 x 7", f.theme.accent); return }
+    let n = s.rows.len()
+    let pos = if n == 0 { 0u64 } else { s.selected + 1 }
+    let mode = if s.count > 0 { "${s.count} marked" } else if s.hidden { "all" } else { "visible" }
+    f.status_bar(body.rows(1), s.dir, "$mode  $pos/$n")
+    let panes = body.rows(body.h - 2)
+    if panes.w >= 78 && s.dir != s.parent {
+        let left = pane(mut f, panes.cols(panes.w / 4), "Parent")
+        draw_list(mut f, left, s.siblings, locate(s.siblings, leaf(s.dir)))
+    }
+    let width = if panes.w >= 52 { panes.w / 2 } else { panes.w }
+    let center = pane(mut f, panes.cols(width), "Files")
+    draw_list(mut f, center, s.rows, s.selected, s.marked)
+    if panes.w > 0 {
+        let right = pane(mut f, panes, "Preview")
+        if s.preview.picture is .Some(pic) { s.deadline = f.gallery(right, s.gallery, pic, std.perf.now_ns()/1000000) * 1000000 }
+        for i in 0u64..std.num.min(right.h, s.preview.lines.len()) {
+            f.text(right.rows(1), s.preview.lines[i], f.theme.text)
+        }
+    }
+    if !s.prompt.is_empty() {
+        f.focus = 1
+        s.input.sync_scroll_with(body.w.to_u16(), 1, f.screen.grid.width_method)
+        f.text_input(1, body.rows(1), s.input, s.prompt)
+        f.text(body, if s.notice.is_empty() { "${s.prompt} · Enter confirm   Esc cancel" } else { s.notice }, f.theme.accent)
+    } else {
+        let nav = if body.w >= 50 { "h parent   j/k move   l enter   g/G ends   q quit" } else { "hjkl move  / find  q quit" }
+        f.text(body.rows(1), if s.notice.is_empty() { nav } else { s.notice }, f.theme.accent)
+        f.text(body, if s.preview.picture is .Some(_) && body.w >= 52 { "+/- zoom  HJKL pan  f fit  i filter  P pause  0 reset" } else { "/ find   . hidden   a mkdir   Space mark   y yank   p paste   r refresh" }, f.theme.muted)
+    }
+}
+
+fn session(wake: terminal.WakeChannel, mut h: terminal.Host, mut s: Browser, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Preview>, current: std.sync.Atomic<u64>) -> u8 needs { terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
+    let size = h.size()
+    let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
+    f.image_protocol = pulse.detect_image_protocol()
+    defer f.close_images(mut h)
+    f.theme = pulse.Theme.blood(f.screen.look.depth)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    let sent = 0u64
+    loop {
+        if sent != s.generation {
+            current.store(s.generation, .Release)
+            let _ = requests.try_recv()
+            if !s.rows.is_empty() { let _ = requests.try_send(request(s)) }
+            sent = s.generation
+        }
+        f.begin()
+        if s.preview.picture is .Some(_) { f.image_size(h.size()) }
+        draw(mut s, mut f)
+        rev += 1
+        if !f.show(mut h, rev) { return 1 }
+        let n = 0i64
+        loop {
+            let pending = !s.rows.is_empty() && s.preview.id != s.generation
+            if pending && replies.try_recv() is .Ok(result) {
+                if result.id == s.generation { s.preview = move result; s.gallery.start(h.now()/1000000); break }
+            }
+            if pending && wake.is_open() && f.screen.wait_deadline(0) == 0 {
+                let ready = wake.wait_host(mut h, -1, 50000000)
+                if ready < 0 { return 1 }
+                if (ready & terminal.WAIT_RESIZE) != 0 {
+                    let now = h.size()
+                    f.screen.fit(now.ws_col, now.ws_row)
+                    if (ready & terminal.WAIT_RESUMED) != 0 { f.screen.enc.note_resume() }
+                    break
+                }
+                if (ready & terminal.WAIT_INPUT) == 0 { continue }
+            }
+            let deadline = if pending { h.now() + 1000000 } else { s.deadline }
+            n = h.read(f.screen.wait_deadline(deadline), mut buf)
+            break
+        }
+        if n < 0 { return 1 }
+        f.screen.keys_from_host(h)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            if ev is terminal.Event.Paste { span } {
+                if !s.prompt.is_empty() {
+                    let raw = try { std.text.from_utf8_slice(f.screen.rx.view_span(span))? } catch {
+                        std.Malformed { .. } => { s.notice = "Invalid paste"; continue },
+                    }
+                    s.notice = ""
+                    let _ = s.input.paste(raw)
+                }
+                continue
+            }
+            if !update(mut s, f.route(ev)) { return 0 }
+            if !s.prompt.is_empty() { f.focus = 1 }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 1 || (args.len() == 1 && args[0] == "--help") {
+        std.sys.Stdio.write_out("Usage: files [directory]\nh/j/k/l or arrows navigate, Enter opens folders, g/G first/last\n/ find by name, . toggle hidden, a create folder, Space mark files, y yank marked or current, p paste without replacing, r refresh, q quit\nImages: +/- zoom, HJKL pan, f fit/fill, i interpolation, P pause, 0 reset\n")?
+        return if args.len() > 1 { 2 } else { 0 }
+    }
+    let path = if args.is_empty() { "." } else { args[0] }
+    let dir = try { std.sys.Fs.resolve(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.write_err_bytes("Cannot resolve directory\n")?; return 2 },
+    }
+    provide { terminal.TermWakeSys, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let s = Browser {}
+        defer close_browser(move s)
+        if !load(mut s, dir, "") { std.sys.Stdio.write_err_bytes("Cannot open directory\n")?; return 2 }
+        let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
+        if !host.is_tty() {
+            return if terminal.Host.close(move host) == 0 { 2 } else { 1 }
+        }
+        let code = 0u8
+        provide { std.tasks.PoolTasks } {
+            let requests = std.sync.Channel.new<Request>(1)
+            let replies = std.sync.Channel.new<Preview>(1)
+            let current = std.sync.Atomic.new<u64>(0)
+            let wake = terminal.WakeChannel.open()
+            let waker = wake.waker()
+            scope {
+                let task = fork { worker(waker, requests, replies, current) }
+                code = session(wake, mut host, mut s, requests, replies, current)
+                current.store(0, .Release)
+                requests.close()
+                replies.close()
+                if terminal.Host.close(move host) != 0 { code = 1 }
+                let _ = std.tasks.Task.join(move task)
+            }
+            terminal.WakeChannel.close(move wake)
+            std.sync.Channel.release(move requests)
+            std.sync.Channel.release(move replies)
+            let _ = std.sync.Atomic.into_inner(move current)
+        }
+        return code
+    }
+}
+
+
+test "files navigates, previews and never replaces a destination" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.create_dir("$root/work")?
+        std.sys.Fs.create_dir("$root/work/out")?
+        std.sys.write_text("$root/work/note", "hello")?
+        let note = std.sys.Fs.open("$root/work/note", .Read)?
+        defer std.sys.Fs.close_quiet(move note)
+        std.os.fchmod(note.borrow().raw_fd(), 0o751)?
+        std.sys.write_text("$root/work/.hidden", "private")?
+        let s = Browser {}
+        defer close_browser(move s)
+        assert load(mut s, "$root/work", "")
+        assert s.rows.len() == 2 && s.rows[0].name == "out"
+        let f = pulse.Frame.new(90, 16)
+        assert update(mut s, pulse.Input { key: 'j', area: f.area() })
+        assert read_preview(request(s), { => false }).lines[0] == "hello"
+        let keys: Vec<u32> = ['y', 'k', 'l']
+        for key in keys {
+            assert update(mut s, pulse.Input { key, area: f.area() })
+        }
+        assert update(mut s, pulse.Input { key: 'p', mods: terminal.MOD_CTRL, area: f.area() })
+        assert !std.sys.Fs.exists("$root/work/out/note")?
+        assert update(mut s, pulse.Input { key: 'p', area: f.area() })
+        assert std.sys.Fs.read_text("$root/work/out/note")? == "hello"
+        assert (std.sys.Fs.stat("$root/work/out/note")?.mode & 0o777) == 0o751
+        std.sys.write_text("$root/work/out/note", "keep")?
+        paste(mut s)
+        assert std.sys.Fs.read_text("$root/work/out/note")? == "keep"
+        assert std.sys.Fs.list("$root/work/out")?.len() == 1
+        assert update(mut s, pulse.Input { key: 'h', area: f.area() })
+        assert s.rows[s.selected].name == "out"
+        assert update(mut s, pulse.Input { key: '.', area: f.area() })
+        assert s.rows.len() == 3
+        draw(mut s, mut f)
+    }
+}
+
+test "files copies marked files past a collision and skips unmarked files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.create_dir("$root/src")?
+        std.sys.Fs.create_dir("$root/src/out")?
+        std.sys.write_text("$root/src/a", "a")?
+        std.sys.write_text("$root/src/b", "b")?
+        std.sys.write_text("$root/src/c", "c")?
+        std.sys.write_text("$root/src/out/a", "keep")?
+        let s = Browser {}
+        defer close_browser(move s)
+        assert load(mut s, "$root/src", "a")
+        let keys: Vec<u32> = [' ', ' ', 'y', 'g', 'l', 'p']
+        for key in keys {
+            assert update(mut s, pulse.Input { key, area: pulse.Rect { w: 90, h: 16 } })
+        }
+        assert s.count == 0 && s.sources.len() == 2
+        assert std.sys.Fs.read_text("$root/src/out/a")? == "keep"
+        assert std.sys.Fs.read_text("$root/src/out/b")? == "b"
+        assert !std.sys.Fs.exists("$root/src/out/c")?
+    }
+}

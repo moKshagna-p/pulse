@@ -1,0 +1,7 @@
+Package {
+    name: "files"
+    entry: "files.main"
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "pulse", caps: [.Env], allow_ffi: true }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
+    ffi: Ffi { symbols: [] }
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+}

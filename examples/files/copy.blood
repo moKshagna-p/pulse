@@ -1,0 +1,221 @@
+namespace files
+
+fn identity(dir: std.os.DirFd) -> std.sys.FileId needs { std.os.Libc } fails { std.os.Errno } {
+    let st = std.sys.stat_meta(dir.borrow().fstat()?)
+    match st.file_id() {
+        .Some(id) => id,
+        .None => fail std.os.Errno { code: std.os.EINVAL },
+    }
+}
+
+fn close_dir(move handle: Option<std.os.DirFd>) needs { std.os.Libc } {
+    match handle {
+        .Some(fd) => std.os.DirFd.close_quiet(move fd),
+        .None => {},
+    }
+}
+
+fn close_browser(move s: Browser) needs { std.os.Libc } {
+    match s {
+        Browser { dir_fd, source_fd, .. } => {
+            close_dir(move dir_fd)
+            close_dir(move source_fd)
+        },
+    }
+}
+
+// Keep the listed directory alive so its inode cannot be reused before paste.
+fn load_entries(path: str, mut handle: Option<std.os.DirFd>) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow(path)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let entries = dir.list_dir()?
+    entries.sort_by(|a, b| std.text.cmp(a.name, b.name))
+    close_dir(std.mem.replace(mut handle, .Some(move dir)))
+    move entries
+}
+
+fn checked_dir(path: str, handle: Option<std.os.DirFd>) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow(path)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if handle is .Some(expected) && identity(dir)? == identity(expected)? { return move dir }
+    fail std.os.Errno { code: std.os.EINVAL }
+}
+
+struct Source { name: str, id: std.sys.FileId }
+
+fn yank(mut s: Browser) needs { std.os.Libc } fails { std.os.Errno } {
+    let src = checked_dir(s.dir, s.dir_fd)?
+    errdefer std.os.DirFd.close_quiet(move src)
+    let sources: Vec<Source> = []
+    let first = if s.count == 0 { s.selected } else { 0u64 }
+    for i in first..s.rows.len() {
+        if s.count > 0 && !s.marked[i] { continue }
+        let name = s.rows[i].name
+        let st = std.sys.stat_meta(src.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if st.kind != .File { fail std.os.Errno { code: std.os.EINVAL } }
+        let .Some(id) = st.file_id() else { fail std.os.Errno { code: std.os.EINVAL } }
+        sources.push(Source { name: name.clone(), id })
+        if s.count == 0 { break }
+    }
+    close_dir(std.mem.replace(mut s.source_fd, .Some(move src)))
+    s.source_dir = s.dir.clone()
+    s.sources = move sources
+    if s.count > 0 {
+        for mark in mut s.marked { mark = false }
+        s.count = 0
+    }
+}
+
+fn copy_entry(s: Browser, source: Source, mut leftover: bool) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let name = source.name
+    let src = checked_dir(s.source_dir, s.source_fd)?
+    defer std.os.DirFd.close_quiet(move src)
+    let dst = checked_dir(s.dir, s.dir_fd)?
+    defer std.os.DirFd.close_quiet(move dst)
+    // This saves the copy on collisions. The final link still enforces no replacement.
+    match (try dst.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)) {
+        .Ok(_) => fail std.os.Errno { code: std.os.EEXIST },
+        .Err(e) => if e.code != std.os.ENOENT { fail e },
+    }
+    let input = src.open_at_bytes(name, std.sys.open_flags(.ReadNonBlockNoFollow), 0)?
+    defer std.os.close_quiet(move input)
+    let st = std.sys.stat_meta(input.fstat()?)
+    if st.kind != .File || st.file_id() != .Some(source.id) { fail std.os.Errno { code: std.os.EINVAL } }
+
+    // Keep the temporary file inside an owner-only directory pinned until publication.
+    let (pid, seed) = std.sys.Fs.temp_seed(name)
+    let temp = ".pulse-$pid-$seed"
+    dst.mkdir_at_bytes(temp, 0o700)?
+    let previous = leftover
+    leftover = true
+    let stage = dst.open_dir_at_nofollow(temp)?
+    defer std.os.DirFd.close_quiet(move stage)
+    let meta = stage.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(meta)) || (std.sys.stat_mode(meta) & 0o077) != 0 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    leftover = previous
+    defer clean_stage(dst, temp, stage, mut leftover)
+    let (output, id) = create_data(stage)?
+    defer clean_data(stage, id, mut leftover)
+    write_copy(input, move output, st.mode)?
+    if !same_data(stage, id)? { fail std.os.Errno { code: std.os.EINVAL } }
+    stage.link_at_bytes("data", dst, name, 0)?
+}
+
+fn create_data(stage: std.os.DirFd) -> (std.os.Fd, std.sys.FileId) needs { std.os.Libc } fails { std.os.Errno } {
+    let output = stage.open_at_bytes("data", std.sys.open_flags(.CreateNew), 0o600)?
+    errdefer std.os.close_quiet(move output)
+    let .Some(id) = std.sys.stat_meta(output.fstat()?).file_id() else { fail std.os.Errno { code: std.os.EINVAL } }
+    (move output, id)
+}
+
+fn same_data(stage: std.os.DirFd, id: std.sys.FileId) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(stage.fstatat("data", std.os.AT_SYMLINK_NOFOLLOW)?).file_id() == .Some(id)
+}
+
+// A cleanup error cannot undo successful publication.
+fn clean_data(stage: std.os.DirFd, id: std.sys.FileId, mut leftover: bool) needs { std.os.Libc } {
+    try {
+        if same_data(stage, id)? { stage.unlink_at("data", 0)? }
+    } catch { std.os.Errno { .. } => leftover = true }
+}
+
+fn clean_stage(dst: std.os.DirFd, temp: str, stage: std.os.DirFd, mut leftover: bool) needs { std.os.Libc } {
+    try {
+        let entry = std.sys.stat_meta(dst.fstatat(temp, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if entry.file_id() == .Some(identity(stage)?) {
+            dst.unlink_at(temp, std.os.AT_REMOVEDIR)?
+        }
+    } catch { std.os.Errno { .. } => leftover = true }
+}
+
+fn write_copy(input: std.os.Fd, move output: std.os.Fd, mode: u16) needs { std.os.Libc } fails { std.os.Errno } {
+    defer std.os.close(move output)?
+    let buf = std.bytes.Bytes.new()
+    while buf.read_from_fd_upto(input, 65536)? > 0 {
+        std.os.write_all(output, buf.view_of())?
+        buf.clear()
+    }
+    std.os.fchmod(output.borrow().raw_fd(), mode.to_u32() & 0o777)?
+}
+
+test "files rejects source and destination ancestor swaps and source symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for part in ["src", "dst", "other"] {
+            std.sys.Fs.create_dir("$root/$part")?
+            std.sys.Fs.create_dir("$root/$part/sub")?
+        }
+        std.sys.write_text("$root/src/sub/note", "selected")?
+        std.sys.write_text("$root/other/sub/note", "unselected")?
+        let s = Browser {}
+        defer close_browser(move s)
+        assert load(mut s, "$root/src/sub", "note")
+        assert update(mut s, pulse.Input { key: 'y', area: pulse.Rect { w: 90, h: 16 } })
+        assert load(mut s, "$root/dst/sub", "")
+
+        std.sys.Fs.rename("$root/src", "$root/saved")?
+        std.sys.Fs.symlink("$root/other", "$root/src")?
+        paste(mut s)
+        assert s.notice.contains("failed 1")
+        assert std.sys.Fs.list("$root/dst/sub")?.is_empty()
+        std.sys.Fs.remove("$root/src")?
+        std.sys.Fs.rename("$root/saved", "$root/src")?
+
+        std.sys.Fs.remove("$root/other/sub/note")?
+        std.sys.Fs.rename("$root/dst", "$root/saved")?
+        std.sys.Fs.symlink("$root/other", "$root/dst")?
+        paste(mut s)
+        assert s.notice.contains("failed 1")
+        assert std.sys.Fs.list("$root/other/sub")?.is_empty()
+        s.prompt = "Create"
+        let _ = s.input.paste("new")
+        submit(mut s)
+        assert std.sys.Fs.list("$root/other/sub")?.is_empty()
+        std.sys.Fs.remove("$root/dst")?
+        std.sys.Fs.rename("$root/saved", "$root/dst")?
+
+        std.sys.Fs.rename("$root/src/sub/note", "$root/secret")?
+        std.sys.write_text("$root/src/sub/note", "replacement")?
+        paste(mut s)
+        assert s.notice.contains("failed 1")
+        assert std.sys.Fs.list("$root/dst/sub")?.is_empty()
+        std.sys.Fs.remove("$root/src/sub/note")?
+        std.sys.Fs.symlink("$root/secret", "$root/src/sub/note")?
+        paste(mut s)
+        assert s.notice.contains("failed 1")
+        assert std.sys.Fs.list("$root/dst/sub")?.is_empty()
+    }
+}
+
+test "files publishes from the pinned stage and leaves its replacement intact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dst = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move dst)
+        dst.mkdir_at_bytes("stage", 0o700)?
+        let stage = dst.open_dir_at_nofollow("stage")?
+        defer std.os.DirFd.close_quiet(move stage)
+        let (output, id) = create_data(stage)?
+        std.os.close(move output)?
+        std.sys.Fs.rename("$root/stage/data", "$root/original")?
+        std.sys.write_text("$root/stage/data", "selected")?
+        assert !same_data(stage, id)?
+        let leftover = false
+        clean_data(stage, id, mut leftover)
+        std.sys.Fs.rename("$root/stage", "$root/moved")?
+        std.sys.Fs.create_dir("$root/stage")?
+        std.sys.write_text("$root/stage/data", "replacement")?
+        stage.link_at_bytes("data", dst, "note", 0)?
+        stage.unlink_at("data", 0)?
+        clean_stage(dst, "stage", stage, mut leftover)
+        assert !leftover
+        assert std.sys.Fs.read_text("$root/note")? == "selected"
+        assert std.sys.Fs.read_text("$root/stage/data")? == "replacement"
+    }
+}
