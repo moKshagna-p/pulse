@@ -10,6 +10,7 @@ Workspace {
         "examples/pager",
         "examples/grocery",
         "examples/finder",
-        "examples/fzf"
+        "examples/fzf",
+        "examples/git"
     ]
 }

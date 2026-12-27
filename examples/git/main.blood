@@ -1,0 +1,368 @@
+namespace gitui
+
+struct Change { path: str, kind: str, staged: bool }
+struct App {
+    page: Page = .Changes
+    refs: Vec<str> = []
+    skip: u64 = 0
+    more: bool = false
+    pending: str = ""
+    destination: str = ""
+    starts: Vec<u64> = []
+    hunk: u64 = 0
+    root: str = ""
+    branch: str = ""
+    files: Vec<Change> = []
+    staged: u64 = 0
+    selected: u64 = 0
+    lines: Vec<str> = []
+    view: pulse.Viewport = pulse.Viewport {}
+    offset: u64 = 0
+    notice: str = ""
+    failure: str = ""
+    composing: bool = false
+    message: pulse.TextInputState = pulse.TextInputState.single_line()
+}
+
+fn git_error(stderr: str) -> str {
+    for line in stderr.lines() {
+        if line.starts_with("fatal:") || line.starts_with("error:") || line.contains("[rejected]") { return line.trim() }
+    }
+    if stderr.is_empty() { "Git command failed" } else { stderr.trim() }
+}
+
+fn git(root: str, args: Vec<str>, no_index: bool = false) -> Result<str, str> needs { std.sys.Process } {
+    let remote = !args.is_empty() && (args[0] == "push" || args[0] == "fetch")
+    let cmd = std.sys.command(if remote { "env" } else { "git" })
+    if remote {
+        std.sys.arg(mut cmd, "GIT_TERMINAL_PROMPT=0")
+        std.sys.arg(mut cmd, "git")
+        std.sys.timeout(mut cmd, 60_000_000_000)
+    }
+    cmd.cwd = root.clone()
+    std.sys.arg(mut cmd, "--literal-pathspecs")
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if (out.status == std.sys.Exit.Code { code: 0 }) || (no_index && out.status == std.sys.Exit.Code { code: 1 }) {
+            return .Ok(out.stdout)
+        }
+        .Err(git_error(out.stderr))
+    } catch { std.sys.IoError { .. } => .Err(if remote { "Git failed or timed out; verify remote state" } else { "Cannot run git" }), }
+}
+
+fn parse(mut s: App, raw: str) {
+    s.files.clear()
+    s.staged = 0
+    for row in raw.split("\0") {
+        if row.starts_with("## ") { s.branch = row[3..row.len()].clone(); continue }
+        if row.len() < 4 { continue }
+        let xy = row[0..2]
+        let path = row[3..row.len()]
+        if xy.contains("U") || xy == "AA" || xy == "DD" {
+            s.files.push(Change { path: path.clone(), kind: "U", staged: false })
+            continue
+        }
+        if xy.byte(0) != ' ' && xy.byte(0) != '?' {
+            s.files.push(Change { path: path.clone(), kind: xy[0..1].clone(), staged: true })
+            s.staged += 1
+        }
+        if xy.byte(1) != ' ' {
+            s.files.push(Change { path: path.clone(), kind: xy[1..2].clone(), staged: false })
+        }
+    }
+    s.selected = if s.files.is_empty() { 0 } else { std.num.min(s.selected, s.files.len() - 1) }
+}
+
+fn preview(mut s: App) needs { std.sys.Process } {
+    s.view.top = 0
+    s.offset = 0
+    s.lines.clear()
+    s.starts.clear()
+    s.hunk = 0
+    if count(s) == 0 { return }
+    if s.page != .Changes { preview_ref(mut s); return }
+    let file = s.files[s.selected]
+    let args: Vec<str> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative"]
+    if file.staged { args.push("--cached") }
+    if file.kind == "?" { args.push("--no-index") }
+    args.push("--")
+    if file.kind == "?" { args.push("/dev/null") }
+    args.push(file.path.clone())
+    match git(s.root, args, file.kind == "?") {
+        .Ok(text) => {
+            s.lines = text.split("\n")
+            if file.kind == "M" { s.starts = hunks(s.lines) }
+        },
+        .Err(error) => s.lines = error.lines(),
+    }
+}
+
+fn refresh(mut s: App) needs { std.sys.Process } {
+    s.failure = ""
+    let previous = s.selected
+    s.branch = ""
+    match git(s.root, ["status", "--porcelain=v1", "-bz", "--no-renames", "-uall"]) {
+        .Ok(raw) => {
+            if raw.contains("�") { parse(mut s, ""); s.failure = "Cannot safely represent a repository path" }
+            else { parse(mut s, raw) }
+        },
+        .Err(error) => { parse(mut s, ""); s.failure = error },
+    }
+    if s.page != .Changes { s.selected = previous; load_refs(mut s) }
+    preview(mut s)
+}
+
+fn still_selected(root: str, file: Change) -> bool needs { std.sys.Process } {
+    // Literal Git pathspecs still recurse when a file becomes a directory.
+    if file.path.ends_with("/") { return false }
+    let args: Vec<str> = ["status", "--porcelain=v1", "-z", "--no-renames", "-uall", "--", file.path.clone()]
+    match git(root, args) {
+        .Err(_) => false,
+        .Ok(raw) => {
+            if raw.len() < 5 || raw[3..raw.len()] != "${file.path}\0" { return false }
+            let xy = raw[0..2]
+            if xy.contains("U") || xy == "AA" || xy == "DD" { return false }
+            if file.staged { xy[0..1] == file.kind } else { xy[1..2] == file.kind }
+        },
+    }
+}
+
+fn update(mut s: App, e: pulse.Input) -> bool needs { std.sys.Process } {
+    let k = e.key
+    if k == 'c' && (e.mods & terminal.MOD_CTRL) != 0 { return false }
+    if k == 0 { return true }
+    if e.area.w < 32 || e.area.h < 10 { return k != 'q' && k != terminal.KEY_ESCAPE }
+    s.notice = ""
+    if !s.pending.is_empty() {
+        if k == 'y' { execute(mut s) } else { s.pending = "" }
+        return true
+    }
+    if s.composing {
+        if k == terminal.KEY_ESCAPE { s.composing = false }
+        else if k == terminal.KEY_ENTER {
+            let msg = s.message.text().trim()
+            if msg.is_empty() { s.notice = "Enter a value"; return true }
+            let creating = s.page == .Branches
+            if creating && (msg.starts_with("-") || msg.starts_with("@{")) { s.notice = "Invalid branch name"; return true }
+            let args: Vec<str> = if creating { ["switch", "-c", msg] } else { ["commit", "-m", msg] }
+            match git(s.root, args) {
+                .Ok(_) => { s.message.clear(); s.composing = false; s.notice = if creating { "Branch created" } else { "Committed" }; refresh(mut s) },
+                .Err(error) => s.notice = error,
+            }
+        } else {
+            let _action = s.message.update(1, e.area, e)
+        }
+        return true
+    }
+    if k == 'q' || k == terminal.KEY_ESCAPE { return false }
+    if k == 'r' { refresh(mut s); return true }
+    if k == '1' || k == '2' || k == '3' || k == terminal.KEY_TAB {
+        s.page = if k == '1' || (k == terminal.KEY_TAB && s.page == .Branches) { .Changes }
+            else if k == '2' || (k == terminal.KEY_TAB && s.page == .Changes) { .History } else { .Branches }
+        s.selected = 0
+        s.skip = 0
+        s.message.clear()
+        refresh(mut s)
+        return true
+    }
+    if k == 'P' || k == 'p' { confirm(mut s, if k == 'P' { "Push" } else { "Pull" }); return true }
+    if s.page == .Branches {
+        if k == 'n' { s.composing = true; return true }
+        if k == terminal.KEY_ENTER || k == 'D' {
+            confirm(mut s, if k == 'D' { "Delete" } else { "Switch" })
+            return true
+        }
+    }
+    if k == 'c' && s.page == .Changes {
+        if s.staged > 0 { s.composing = true } else { s.notice = "Stage files first" }
+        return true
+    }
+    if s.page == .History && ((k == ']' && s.more) || (k == '[' && s.skip > 0)) {
+        s.skip = if k == ']' { s.skip + 100 } else { s.skip - 100 }
+        s.selected = 0
+        refresh(mut s)
+        return true
+    }
+    if count(s) == 0 { return true }
+    let old = s.selected
+    if k == 'j' || k == terminal.KEY_DOWN { s.selected = std.num.min(old + 1, count(s) - 1) }
+    else if k == 'k' || k == terminal.KEY_UP { if old > 0 { s.selected -= 1 } }
+    else if k == 'h' || k == terminal.KEY_LEFT { s.offset = if s.offset >= 16 { s.offset - 16 } else { 0 } }
+    else if k == 'l' || k == terminal.KEY_RIGHT {
+        for line in s.lines {
+            if line.len() > s.offset + 16 { s.offset += 16; break }
+        }
+    }
+    else if (k == '[' || k == ']') && !s.starts.is_empty() {
+        let n = s.starts.len()
+        s.hunk = if k == ']' { (s.hunk + 1) % n } else { (s.hunk + n - 1) % n }
+        s.view.seek(s.starts[s.hunk], s.lines.len())
+    }
+    else if k == 'a' && s.page == .Changes { apply_hunk(mut s) }
+    else if k == ' ' && s.page == .Changes {
+        let file = s.files[old]
+        if file.kind == "U" { s.notice = "Resolve conflicts outside Pulse"; return true }
+        if !still_selected(s.root, file) {
+            s.notice = "Selection changed or is a directory; review again"
+            refresh(mut s)
+            return true
+        }
+        let args: Vec<str> = if file.staged { ["reset", "-q", "--", file.path.clone()] } else { ["add", "--", file.path.clone()] }
+        match git(s.root, args) {
+            .Ok(_) => s.notice = if file.staged { "Unstaged" } else { "Staged" },
+            .Err(error) => s.notice = error,
+        }
+        refresh(mut s)
+        return true
+    } else { s.view.key(k, s.lines.len()) }
+    if old != s.selected { preview(mut s) }
+    true
+}
+
+fn panel(mut f: pulse.Frame, area: pulse.Rect, title: str) -> pulse.Rect {
+    let inner = f.block(area, "", .Single, f.theme.edge(), f.theme.text)
+    f.text(area.inset(1, 0), title, f.theme.accent)
+    inner
+}
+
+fn draw(mut s: App, mut f: pulse.Frame) {
+    let body = f.area()
+    if body.w < 32 || body.h < 10 { f.text(body, "Resize to 32 x 10", f.theme.accent); return }
+    let section = if s.page == .Changes { "Changes" } else if s.page == .History { "History" } else { "Branches" }
+    let header = body.rows(1)
+    f.span(mut header, " PULSE ", f.theme.active)
+    if body.w >= 54 { f.span(mut header, " ──╱╲── ", f.theme.accent) }
+    let branch = header.cols(header.w - 12)
+    f.text(branch.cols(branch.w - 1), " ${s.branch}", f.theme.text)
+    f.text(header, "${s.staged} staged", f.theme.muted)
+    if body.h >= 11 {
+        let tabs = body.rows(1)
+        for label in ["Changes", "History", "Branches"] {
+            let key: u64 = if label == "Changes" { 1 } else if label == "History" { 2 } else { 3 }
+            let style = if section == label { f.theme.active } else { f.theme.muted }
+            if body.w >= 38 { f.span(mut tabs, " $key $label ", style) }
+            else { f.span(mut tabs, "$key $label ", style) }
+        }
+        if tabs.w >= 19 {
+            let _gap = tabs.cols(tabs.w - 18)
+            f.span(mut tabs, "p pull   P push", f.theme.muted)
+        }
+    }
+    let panes = body.rows(body.h - 2)
+    let left = if panes.w >= 80 { panes.cols(std.num.min(48u64, panes.w / 3)) } else { panes.rows(std.num.min(7u64, panes.h / 2)) }
+    let n = count(s)
+    let label = if s.page == .History && n > 0 { " History · ${s.skip + 1}–${s.skip + n} " } else { " $section · $n " }
+    let list = panel(mut f, left, label)
+    let start = if s.selected >= list.h { s.selected + 1 - list.h } else { 0u64 }
+    for i in start..std.num.min(start + list.h, n) {
+        let row = list.rows(1)
+        let style = if i == s.selected { f.theme.active } else { f.theme.text }
+        if i == s.selected { terminal.clear_rect(mut f.screen.grid, terminal.rect(row.x, row.y, row.w, 1), style) }
+        if s.page == .Changes {
+            let file = s.files[i]
+            let mark = if file.staged { "✓" } else { " " }
+            if i != s.selected && file.staged { style = f.theme.foreground(f.theme.success) }
+            f.text(row, "$mark ${file.kind} ${file.path}", style)
+        } else if s.page == .History {
+            let line = s.refs[i]
+            let hash = line.split(" ")[0]
+            f.text(row, "${hash[0..7]} ${line[hash.len()..line.len()]}", style)
+        } else { f.text(row, s.refs[i], style) }
+    }
+    let title = if s.page == .History { "Commit" } else if s.page == .Branches { "Recent commits" }
+        else if n == 0 { "Diff" } else if s.files[s.selected].staged { "Staged" } else { "Working tree" }
+    let badge = if s.starts.is_empty() { "" } else { " · hunk ${s.hunk + 1}/${s.starts.len()}" }
+    let diff = panel(mut f, panes, " $title$badge ")
+    s.view.height = diff.h
+    s.view.seek(s.view.top, s.lines.len())
+    if !s.failure.is_empty() { f.text(diff, s.failure, f.theme.accent) }
+    else if n == 0 { f.text(diff, if s.page == .Changes { "Working tree clean" } else { "No entries" }, f.theme.muted) }
+    else if s.lines.is_empty() { f.text(diff, "No diff available", f.theme.muted) }
+    for i in s.view.top..std.num.min(s.lines.len(), s.view.top + diff.h) {
+        let line = s.lines[i]
+        let style = if !s.starts.is_empty() && i == s.starts[s.hunk] { f.theme.active }
+            else { f.theme.diff_style(line) }
+        let at = line.floor_char_boundary(std.num.min(s.offset, line.len()))
+        f.text(diff.rows(1), line[at..line.len()], style)
+    }
+    f.focus = if s.composing { 1 } else { 0 }
+    if !s.pending.is_empty() {
+        let prefix = if s.pending == "Push" || s.pending == "Pull" { "origin/" } else { "" }
+        f.text(body.rows(1), "${s.pending} $prefix${s.destination}?", f.theme.accent)
+        f.text(body, "y confirm   any other key cancels", f.theme.text)
+    } else if s.composing {
+        let creating = s.page == .Branches
+        f.text_input(1, body.rows(1), s.message, if creating { "New branch name" } else { "Commit message" })
+        let hint = if creating { "Enter create & switch   Esc cancel" } else { "Enter commit staged   Esc cancel" }
+        f.text(body, if s.notice.is_empty() { hint } else { s.notice }, f.theme.accent)
+    } else {
+        let keys = if body.w < 62 { "j/k move  Tab view  r↻  q quit" } else { "j/k move   d/u page   h/l pan   Tab view   r refresh   q quit" }
+        if s.notice.is_empty() { f.text(body.rows(1), keys, f.theme.text) }
+        else { f.text(body.rows(1), s.notice, f.theme.accent) }
+        let actions = if s.page == .History { "[/] newer/older   g/G top/end" }
+            else if s.page == .Branches { "Enter switch   n new   D delete" }
+            else if body.w < 64 { "Space ±  c commit  [] hunk  a ±" }
+            else { "Space stage/unstage   c commit   [/] select hunk   a toggle hunk" }
+        f.text(body, actions, f.theme.muted)
+    }
+}
+
+fn session(mut h: terminal.Host, mut s: App) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process } {
+    let size = h.size()
+    let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
+    f.theme = pulse.Theme.blood(f.screen.look.depth)
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    loop {
+        f.begin()
+        draw(mut s, mut f)
+        rev += 1
+        let bytes = f.screen.present(rev)
+        if !h.show(mut f.screen, bytes) { return 1 }
+        let n = h.read(f.screen.wait_deadline(0), mut buf)
+        if n < 0 { return 1 }
+        f.screen.keys_from_host(h)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            if !update(mut s, f.route(ev)) { return 0 }
+            if s.composing { f.focus = 1 }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 1 || (args.len() == 1 && args[0] == "--help") {
+        std.sys.Stdio.write_out("Usage: gitui [repository]\n1 Changes: Space stage/unstage file, [/] choose hunk, a toggle hunk, c commit\n2 History: [/] newer/older page   3 Branches: n create, Enter switch, D delete\nj/k select, d/u page, h/l pan, r refresh, q quit\np pull (fast-forward only), P push to same branch on origin, y confirm\n")?
+        return if args.len() > 1 { 2 } else { 0 }
+    }
+    let dir = if args.is_empty() { "" } else { args[0] }
+    let s = App {}
+    match git(dir, ["rev-parse", "--show-toplevel"]) {
+        .Ok(root) => {
+            if !root.ends_with("\n") || root.contains("�") { return 2 }
+            s.root = root[0..root.len() - 1].clone()
+        },
+        .Err(error) => { std.sys.Stdio.write_err_bytes("${terminal.sanitize_visible(error)}\n")?; return 2 },
+    }
+    refresh(mut s)
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
+        let code = if host.is_tty() { session(mut host, mut s) } else { 2u8 }
+        let status = terminal.Host.close(move host)
+        return if status == 0 { code } else { 1 }
+    }
+}
+
+test "git porcelain separates staged and working copies without splitting paths" {
+    let s = App {}
+    parse(mut s, "## main\0MM a b\nfile\0?? :*.txt\0UU conflict\0")
+    assert s.branch == "main" && s.files.len() == 4 && s.staged == 1
+    assert s.files[0].staged && !s.files[1].staged && s.files[1].path == "a b\nfile"
+    assert s.files[2].path == ":*.txt" && s.files[3].kind == "U"
+    s.selected = 3
+    parse(mut s, "## main\0")
+    assert s.selected == 0 && s.files.is_empty() && s.staged == 0
+}

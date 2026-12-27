@@ -1,0 +1,57 @@
+namespace gitui
+
+fn hunks(lines: Vec<str>) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    for i in 0u64..lines.len() {
+        if lines[i].starts_with("@@ ") { starts.push(i) }
+    }
+    starts
+}
+
+fn patch(lines: Vec<str>, starts: Vec<u64>, index: u64) -> str {
+    if index >= starts.len() || starts[0] < 2 { return "" }
+    let header = starts[0] - 2
+    if !lines[header].starts_with("--- a/") && !lines[header].starts_with("--- \"a/") { return "" }
+    if !lines[header + 1].starts_with("+++ b/") && !lines[header + 1].starts_with("+++ \"b/") { return "" }
+    // Exclude mode changes and other hunks from the index update.
+    let text = "${lines[header]}\n${lines[header + 1]}\n"
+    let end = if index + 1 < starts.len() { starts[index + 1] } else { lines.len() }
+    for i in starts[index]..end {
+        if lines[i].is_empty() { break }
+        text.push(lines[i])
+        text.push("\n")
+    }
+    text
+}
+
+fn apply_hunk(mut s: App) needs { std.sys.Process } {
+    let file = s.files[s.selected]
+    let text = patch(s.lines, s.starts, s.hunk)
+    if file.kind != "M" || text.is_empty() || text.contains("�") {
+        s.notice = "Hunks require a modified text file"
+        return
+    }
+    let cmd = std.sys.command("git")
+    cmd.cwd = s.root.clone()
+    for arg in ["apply", "--cached", "--whitespace=nowarn"] { std.sys.arg(mut cmd, arg) }
+    if file.staged { std.sys.arg(mut cmd, "--reverse") }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        try { child.write_all(text)? } catch {
+            std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); s.notice = "Patch write failed"; return },
+        }
+        let out = std.sys.IoChild.close(move child)?
+        if (out.status == std.sys.Exit.Code { code: 0 }) {
+            s.notice = if file.staged { "Hunk unstaged" } else { "Hunk staged" }
+            refresh(mut s)
+        } else { s.notice = git_error(out.stderr) }
+    } catch { std.sys.IoError { .. } => s.notice = "Cannot apply hunk" }
+}
+
+test "one hunk preserves CRLF and missing final newline without changing mode" {
+    let lines = "old mode 100644\nnew mode 100755\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n@@ -20 +20 @@\n-c\r\n+d\n\\ No newline at end of file\n".split("\n")
+    let starts = hunks(lines)
+    assert starts.len() == 2
+    assert patch(lines, starts, 1) == "--- a/f\n+++ b/f\n@@ -20 +20 @@\n-c\r\n+d\n\\ No newline at end of file\n"
+    assert patch(lines, starts, 2).is_empty()
+}

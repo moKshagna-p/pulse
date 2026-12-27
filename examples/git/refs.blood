@@ -1,0 +1,92 @@
+namespace gitui
+
+@derive(Copy, Eq)
+enum Page { Changes, History, Branches }
+
+fn count(s: App) -> u64 {
+    if s.page == .Changes { s.files.len() } else { s.refs.len() }
+}
+
+fn load_refs(mut s: App) needs { std.sys.Process } {
+    s.refs.clear()
+    let args: Vec<str> = if s.page == .History {
+        ["log", "-101", "--skip=${s.skip}", "--no-color", "--no-show-signature", "--format=%H %s"]
+    } else { ["branch", "--no-color", "--format=%(HEAD) %(refname:lstrip=2)"] }
+    match git(s.root, args) {
+        .Ok(text) => s.refs = text.lines(),
+        .Err(error) => s.failure = error,
+    }
+    s.more = s.page == .History && s.refs.len() > 100
+    if s.more { s.refs = s.refs.slice(0, 100) }
+    s.selected = if s.refs.is_empty() { 0 } else { std.num.min(s.selected, s.refs.len() - 1) }
+}
+
+fn ref_name(s: App) -> str {
+    let row = s.refs[s.selected]
+    if s.page == .Branches { return row[2..row.len()].clone() }
+    row.split(" ")[0].clone()
+}
+
+fn preview_ref(mut s: App) needs { std.sys.Process } {
+    let name = ref_name(s)
+    let args: Vec<str> = if s.page == .History {
+        ["show", "--no-ext-diff", "--no-textconv", "--no-color", "--format=%h  %an  %as%n%B", name, "--"]
+    } else {
+        ["log", "-50", "--no-color", "--format=%h  %as  %s", "refs/heads/$name", "--"]
+    }
+    match git(s.root, args) {
+        .Ok(text) => s.lines = text.lines(),
+        .Err(error) => s.lines = error.lines(),
+    }
+}
+
+fn confirm(mut s: App, action: str) needs { std.sys.Process } {
+    if action == "Push" || action == "Pull" {
+        match git(s.root, ["symbolic-ref", "HEAD"]) {
+            .Ok(name) => {
+                if !name.starts_with("refs/heads/") { s.notice = "Select a local branch"; return }
+                s.destination = name[11..name.len()].trim()
+            },
+            .Err(error) => { s.notice = error; return },
+        }
+    } else {
+        if s.refs.is_empty() { return }
+        s.destination = ref_name(s)
+    }
+    if s.destination.contains("�") { s.notice = "Unsupported branch name"; return }
+    s.pending = action.clone()
+}
+
+fn execute(mut s: App) needs { std.sys.Process } {
+    let name = s.destination
+    let args: Vec<str> = if s.pending == "Push" {
+        ["push", "--no-recurse-submodules", "--no-follow-tags", "origin", "refs/heads/$name:refs/heads/$name"]
+    } else if s.pending == "Pull" {
+        ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "refs/remotes/origin/$name"]
+    } else if s.pending == "Switch" { ["switch", "--no-overwrite-ignore", "--no-guess", "--", name.clone()] }
+    else { ["branch", "-d", "--", name.clone()] }
+    if s.pending == "Push" || s.pending == "Pull" {
+        if git(s.root, ["symbolic-ref", "HEAD"]) != Result.Ok("refs/heads/$name\n") {
+            s.notice = "Branch changed; refresh first"
+            s.pending = ""
+            return
+        }
+    }
+    if s.pending == "Pull" {
+        match git(s.root, ["fetch", "--no-recurse-submodules", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/$name:refs/remotes/origin/$name"]) {
+            .Err(error) => { s.notice = error; s.pending = ""; return },
+            .Ok(_) => {},
+        }
+        if git(s.root, ["symbolic-ref", "HEAD"]) != Result.Ok("refs/heads/$name\n") {
+            s.notice = "Branch changed during fetch"
+            s.pending = ""
+            return
+        }
+    }
+    match git(s.root, args) {
+        .Ok(_) => { s.notice = "${s.pending} complete"; s.selected = 0 },
+        .Err(error) => s.notice = error,
+    }
+    s.pending = ""
+    refresh(mut s)
+}
