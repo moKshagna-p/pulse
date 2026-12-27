@@ -193,3 +193,43 @@ test "direct editor draws reuse storage without displaying a previous value" {
     assert terminal.cell_text(f.screen.grid, 0, 0) == "D"
     assert terminal.cell_text(f.screen.grid, 4, 0) == " "
 }
+
+test "Blood theme carries from frame clearing through chrome, selections and feedback" {
+    let f = Frame.new(48, 12)
+    f.theme = Theme.blood()
+    f.begin()
+    let area = f.area()
+    assert terminal.cell_style(f.screen.grid, 47, 11).bg == f.theme.text.bg
+    f.status_bar(area.rows(1), "Status", "1")
+    assert terminal.cell_style(f.screen.grid, 1, 0).bg == f.theme.surface
+    assert terminal.cell_style(f.screen.grid, 46, 0).fg == f.theme.muted.fg
+    f.tab_strip(area.rows(1), [TabItem { label: "One" }], 0)
+    assert terminal.cell_style(f.screen.grid, 2, 1).bg == f.theme.active.bg
+    f.data_row(area.rows(1), [], [], [], true, 0)
+    assert terminal.cell_style(f.screen.grid, 0, 2) == f.theme.active
+    f.toast(area.rows(1), .Warn, "Wait")
+    assert terminal.cell_style(f.screen.grid, 1, 3).fg == f.theme.warning
+    f.document_line(area.rows(1), "+added", .Diff)
+    f.document_line(area.rows(1), "-removed", .Diff)
+    assert terminal.cell_style(f.screen.grid, 0, 4) == f.theme.foreground(f.theme.success)
+    assert terminal.cell_style(f.screen.grid, 0, 5) == f.theme.foreground(f.theme.danger)
+    let _inside = f.panel(area, "Test")
+    assert terminal.cell_style(f.screen.grid, 0, 6) == f.theme.edge()
+    f.begin_incremental()
+    f.clear_area(area)
+    assert terminal.cell_style(f.screen.grid, 0, 6) == f.theme.text
+    assert Theme.blood(.Mono).active.attr == terminal.ATTR_REVERSE
+}
+
+test "custom text clears agree on full and incremental passes" {
+    let f = Frame.new(8, 2)
+    f.theme.text.attr = terminal.ATTR_REVERSE
+    f.begin()
+    let blank = terminal.cell_style(f.screen.grid, 0, 0)
+    f.begin_incremental()
+    f.clear_area(f.area())
+    assert blank == f.theme.text && terminal.cell_style(f.screen.grid, 0, 0) == blank
+    assert f.theme.diff_style("+++ b/path") == f.theme.accent
+    assert f.theme.diff_style("--- a/path") == f.theme.accent
+    assert f.theme.diff_style("+++counter").fg == f.theme.success
+}
