@@ -70,6 +70,12 @@ test "package app links stay in bundle, setup is repeatable and rollback restore
         let app = "$home/Demo Tool.app"
         let mac = "$app/Contents/MacOS"
         std.sys.Fs.make_dir_all(mac)?
+        if std.os.target() != .MacOs {
+            assert try { run(home, ["install", app.clone()])?; false } catch {
+                Problem { message } => message.contains("requires macOS"), _ => ?,
+            }
+            return
+        }
         std.sys.write_text("$app/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>demo</string></dict></plist>")?
         tool("$mac/demo", "demo")?
         std.sys.Fs.symlink("/bin/sh", "$mac/current")?

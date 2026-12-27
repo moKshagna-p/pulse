@@ -73,6 +73,7 @@ fn import_local(root: str, source: str, name: str) -> str needs { std.sys.Fs, st
     let app = name.ends_with(".app")
     let binary = path.clone()
     if app {
+        check(std.os.target() == .MacOs, "Installing .app bundles requires macOS")?
         check(std.sys.Fs.stat(path)?.kind == .Dir && !std.sys.Fs.resolve(root)?.starts_with("$path/"), "Invalid app directory")?
         let exe = command("/usr/bin/plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", "$path/Contents/Info.plist"])?
         check(valid(exe), "Invalid app executable")?
