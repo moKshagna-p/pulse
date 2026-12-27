@@ -1,0 +1,112 @@
+namespace pulse
+
+priv struct PictureFrame {
+    start_ms: u64,
+    canvas: image.Image,
+}
+
+pub struct Picture {
+    still: image.Image,
+    priv later: Vec<PictureFrame> = [],
+    priv duration_ms: u64 = 0,
+}
+
+pub fn Picture.animated(p: Picture) -> bool { p.later.len() != 0 }
+
+priv fn Picture.index(p: Picture, elapsed_ms: u64) -> u64 {
+    if !p.animated() { return 0 }
+    let t = elapsed_ms % p.duration_ms
+    let lo = 0u64
+    let hi = p.later.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.later[mid].start_ms <= t { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Picture.delay_ms(p: Picture, elapsed_ms: u64) -> u64 {
+    if !p.animated() { return 0 }
+    let i = p.index(elapsed_ms)
+    let end = if i < p.later.len() { p.later[i].start_ms } else { p.duration_ms }
+    end - elapsed_ms % p.duration_ms
+}
+
+pub fn Picture.at(p: Picture, elapsed_ms: u64) -> view image.Image {
+    let lo = p.index(elapsed_ms)
+    if lo == 0 { return p.still }
+    p.later[lo - 1].canvas
+}
+
+priv fn picture_delay(frame: image.GifFrame) -> u64 {
+    if frame.delay_ms == 0 { 100 } else { frame.delay_ms.to_u64() }
+}
+
+pub fn decode_picture(bytes: [u8], caps: image.Caps, cancelled: () -> bool) -> Picture fails { image.Error } {
+    if cancelled() { fail image.Error.Malformed }
+    if bytes.len() < 6 || !std.bytes.eq(bytes[0..3], b"GIF") {
+        return Picture { still: image.decode(bytes, caps)? }
+    }
+    let header = image.inspect(bytes, caps)?
+    let pixels = header.w.to_u64() * header.h.to_u64()
+    // Limit both retained RGBA canvases and decoded indices, even for clipped frames.
+    let limit = std.num.min(512u64, 16_777_216u64 / pixels)
+    if limit < 2 || bytes.len() > 32_000_000 {
+        return Picture { still: image.decode(bytes, caps)? }
+    }
+    let frame_cap = std.num.min(caps.max_pixels, 16_777_216u64 / limit)
+    let reader = image.gif_open(bytes, image.Caps { max_pixels: frame_cap, ..caps })?
+    let .Some(first) = image.gif_next(bytes, mut reader)? else { fail image.Error.Malformed }
+    if reader.at < bytes.len && bytes[reader.at] == 0x3b { return Picture { still: move reader.frame } }
+    let p = Picture { still: reader.frame.clone(), duration_ms: picture_delay(first) }
+    while true {
+        if cancelled() || p.later.len() + 1 >= limit { return Picture { still: move p.still } }
+        let next = try { image.gif_next(bytes, mut reader)? } catch {
+            image.Error.PixelLimit { .. } => { return Picture { still: move p.still } },
+            err => fail err,
+        }
+        let .Some(frame) = next else { return move p }
+        let start_ms = p.duration_ms
+        p.duration_ms += picture_delay(frame)
+        if reader.at < bytes.len && bytes[reader.at] == 0x3b {
+            p.later.push(PictureFrame { start_ms, canvas: move reader.frame })
+            return move p
+        }
+        p.later.push(PictureFrame { start_ms, canvas: reader.frame.clone() })
+    }
+    move p
+}
+
+test "picture uses GIF delays, restores previous pixels and wraps" {
+    let data: Vec<u8> = []
+    data.push_bytes(b"GIF89a\x02\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff")
+    data.push_bytes(b"\x21\xf9\x04\x04\x03\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00")
+    data.push_bytes(b"\x21\xf9\x04\x0c\x07\x00\x00\x00\x2c\x01\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+    data.push_bytes(b"\x21\xf9\x04\x04\x01\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b")
+    let p = decode_picture(data, image.Caps {}, { => false })?
+    assert p.animated()
+    assert p.delay_ms(29) == 1 && p.delay_ms(30) == 70 && p.delay_ms(110) == 30
+    assert p.at(29).pixels[4] == 255
+    assert p.at(30).pixels[6] == 255 && p.at(99).pixels[0] == 255
+    assert p.at(100).pixels[4] == 255 && p.at(109).pixels[2] == 255
+    assert p.at(110).pixels[0] == 255
+    let calls = 0u64
+    let stopped = decode_picture(data, image.Caps {}, { => calls += 1; calls > 1 })?
+    assert !stopped.animated() && stopped.still.pixels[0] == 255
+}
+
+test "picture decodes a static raster" {
+    let p = decode_picture(b"P6\n1 1\n255\n\x12\x34\x56", image.Caps {}, { => false })?
+    assert !p.animated() && p.at(999).pixels[1] == 0x34
+}
+
+test "picture falls back to first frame beyond GIF work budget" {
+    let data: Vec<u8> = []
+    data.push_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff")
+    for _ in 0..513 {
+        data.push_bytes(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00")
+    }
+    data.push(0x3b)
+    let p = decode_picture(data, image.Caps {}, { => false })?
+    assert !p.animated() && p.at(100).pixels[0] == 255
+}
