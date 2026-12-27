@@ -1,0 +1,69 @@
+namespace images
+
+fn load(path: str) -> Option<pulse.Picture> needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608)?
+        .Some(pulse.decode_picture(data.view_of(), image.Caps { max_pixels: 16000000 }, { => false })?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        image.Error.Malformed => .None,
+        image.Error.Unsupported => .None,
+        image.Error.PixelLimit { .. } => .None,
+    }
+}
+
+fn browse(mut host: terminal.Host, paths: Vec<str>) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
+    let size = host.size()
+    let f = pulse.Frame.from_caps(size.ws_col, size.ws_row, terminal.caps_from_env())
+    f.image_protocol = pulse.detect_image_protocol()
+    defer f.close_images(mut host)
+    let g = pulse.Gallery {}
+    let loaded = paths.len()
+    let picture: Option<pulse.Picture> = .None
+    let buf: [u8; 4096] = [0u8; 4096]
+    let rev = 0u64
+    loop {
+        if loaded != g.selected {
+            loaded = g.selected
+            picture = .None
+            picture = load(paths[loaded])
+            g.start(host.now()/1000000)
+        }
+        f.begin()
+        f.image_size(host.size())
+        let area = f.area()
+        let state = if g.paused { "paused" } else { "${g.view.zoom}%" }
+        f.status_bar(area.rows(1), paths[loaded], "${loaded+1}/${paths.len()}  $state")
+        let body = area.rows(if area.h > 0 { area.h-1 } else { 0u64 })
+        let due = 0u64
+        if picture is .Some(pic) { due = f.gallery(body, g, pic, host.now()/1000000) }
+        else { f.text(body, "Cannot open image · use a regular file up to 8 MiB and 16 MP", f.theme.muted) }
+        f.text(area, "←/→ browse  +/- zoom  HJKL pan  f fit/fill  i filter  P pause  0 reset  q quit", f.theme.accent)
+        rev += 1
+        if !f.show(mut host, rev) { return 1 }
+        let n = host.read(f.screen.wait_deadline(due*1000000), mut buf)
+        if n < 0 { return 1 }
+        f.screen.keys_from_host(host)
+        loop {
+            let ev = f.screen.read_event(buf[0..n.to_u64()])
+            if ev is terminal.Event.None { break }
+            let e = f.route(ev)
+            if e.key == 'q' || e.key == terminal.KEY_ESCAPE || (e.key == 'c' && (e.mods & terminal.MOD_CTRL) != 0) { return 0 }
+            let _ = g.key(e.key, paths.len(), host.now()/1000000)
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let paths = std.os.args()
+    if paths.is_empty() || paths[0] == "--help" {
+        std.sys.Stdio.write_out("Usage: images IMAGE [IMAGE ...]\n←/→ browse, +/- zoom, HJKL pan, f fit/fill, i filter, P pause, 0 reset, q quit\n")?
+        return 0
+    }
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let host = terminal.Host.open_options(terminal.HostOptions { probes: false, kitty: false })
+        let code = if host.is_tty() { browse(mut host, paths) } else { 2u8 }
+        if terminal.Host.close(move host) != 0 { return 1 }
+        code
+    }
+}

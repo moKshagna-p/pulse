@@ -12,6 +12,7 @@ Workspace {
         "examples/finder",
         "examples/fzf",
         "examples/git",
-        "examples/files"
+        "examples/files",
+        "examples/images"
     ]
 }
