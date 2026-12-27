@@ -485,7 +485,7 @@ test "package JavaScript receipt detects changed inputs, files, links and archiv
         std.sys.write_text("$pkg/index.js", "safe")?
         std.sys.Fs.symlink(".pulse/demo@1.0.0", "$modules/demo")?
         let saved = js_receipt(cache, modules, "a", "bc")
-        assert saved.len() == 64 && saved == js_receipt(cache, modules, "a", "bc")
+        assert saved.is_some() && saved == js_receipt(cache, modules, "a", "bc")
         assert saved != js_receipt(cache, modules, "ab", "c")
         assert saved != js_receipt(cache, modules, "a", "bd")
         std.sys.write_text("$pkg/index.js", "evil")?
@@ -495,6 +495,6 @@ test "package JavaScript receipt detects changed inputs, files, links and archiv
         let missing = js_receipt(cache, modules, "a", "bc")
         assert missing != changed
         std.sys.Fs.remove(archive)?
-        assert js_receipt(cache, modules, "a", "bc").is_empty()
+        assert js_receipt(cache, modules, "a", "bc") == .None
     }
 }

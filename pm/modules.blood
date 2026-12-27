@@ -203,7 +203,7 @@ priv fn js_scan(cache: str, modules: str, relative: str, mut hash: std.crypto.Sh
     }
 }
 
-fn js_receipt(cache: str, modules: str, manifest: str, lock: str) -> str needs { std.sys.Fs, std.sys.Env } {
+fn js_receipt(cache: str, modules: str, manifest: str, lock: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     try {
         let hash = std.crypto.Sha256.new()
         let (os, cpu) = js_host()
@@ -214,8 +214,8 @@ fn js_receipt(cache: str, modules: str, manifest: str, lock: str) -> str needs {
         let root = std.sys.Fs.lstat(modules)?
         hash.update("${root.dev}:${root.inode}:${root.mode};")
         js_scan(cache, modules, "", mut hash)?
-        std.enc.hex_str(hash.finish())
-    } catch { _ => "" }
+        .Some(std.enc.hex_str(hash.finish()))
+    } catch { Problem { .. } => .None, std.sys.IoError { .. } => .None }
 }
 
 fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError, std.json.Bad } {
@@ -237,8 +237,8 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     let project = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.resolve(".")?))
     let receipt = "$cache/$project.receipt"
     if !adding && modules && locked && std.sys.Fs.exists(receipt)? {
-        let saved = try { project_text(receipt)? } catch { _ => "" }
-        if saved.len() == 64 && saved == js_receipt(cache, "node_modules", raw, previous) {
+        let saved = project_text(receipt) ?? ""
+        if saved.len() == 64 && js_receipt(cache, "node_modules", raw, previous) == .Some(saved.clone()) {
             std.sys.Stdio.write_out("Already installed. Lifecycle scripts disabled.\n")?
             return
         }
@@ -303,6 +303,10 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     } catch {
         e => { js_swap("node_modules", "$stage/node_modules", modules)?; fail e },
     }
-    if !stamp.is_empty() { try { std.sys.Fs.write_atomic(receipt, stamp)? } catch { _ => {} } }
+    if stamp is .Some(value) {
+        try { std.sys.Fs.write_atomic(receipt, value)? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.write_err_bytes("pulse: could not cache install receipt ($kind)\n")?,
+        }
+    }
     std.sys.Stdio.write_out("Installed ${wave.len()} direct dependencies. Lifecycle scripts disabled.\n")?
 }
