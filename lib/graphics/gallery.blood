@@ -1,0 +1,64 @@
+namespace pulse
+
+/// The caller loads only the selected picture. Times are monotonic milliseconds.
+pub struct Gallery {
+    pub selected: u64 = 0
+    pub view: ImageView = ImageView {}
+    pub paused: bool = false
+    started: u64 = 0
+    frozen: u64 = 0
+}
+
+pub fn Gallery.elapsed(g: Gallery, now: u64) -> u64 {
+    if g.paused { g.frozen } else { now - smaller(now, g.started) }
+}
+
+pub fn Gallery.start(mut g: Gallery, now: u64) {
+    g.started = now
+    g.frozen = 0
+    g.paused = false
+    g.view = ImageView {}
+}
+
+/// Return true for a handled key. A single-item preview leaves arrows to its host.
+pub fn Gallery.key(mut g: Gallery, k: u32, count: u64, now: u64) -> bool {
+    if g.selected >= count { g.selected = 0 }
+    if count > 1 && (k == terminal.KEY_LEFT || k == terminal.KEY_RIGHT) {
+        if k == terminal.KEY_LEFT { g.selected = if g.selected == 0 { count-1 } else { g.selected-1 } }
+        else { g.selected = (g.selected+1) % count }
+        g.start(now)
+    } else if k == '+' || k == '=' { g.view.zoom = smaller(g.view.zoom, 775) + 25 }
+    else if k == '-' { g.view.zoom = std.num.max(50u64, g.view.zoom) - 25 }
+    else if k == '0' { g.view = ImageView {} }
+    else if k == 'H' { g.view.pan_x = std.num.max(-80i64, g.view.pan_x) - 20 }
+    else if k == 'L' { g.view.pan_x = std.num.min(80i64, g.view.pan_x) + 20 }
+    else if k == 'K' { g.view.pan_y = std.num.max(-80i64, g.view.pan_y) - 20 }
+    else if k == 'J' { g.view.pan_y = std.num.min(80i64, g.view.pan_y) + 20 }
+    else if k == 'f' { g.view.fit = if g.view.fit == .Contain { .Cover } else { .Contain } }
+    else if k == 'i' { g.view.filter = if g.view.filter == .Nearest { .Bilinear } else { .Nearest } }
+    else if k == 'P' {
+        if g.paused { g.started = now - smaller(now, g.frozen) } else { g.frozen = g.elapsed(now) }
+        g.paused = !g.paused
+    } else { return false }
+    true
+}
+
+/// Draw and return the next absolute wake time in milliseconds, or zero for idle.
+pub fn Frame.gallery(mut f: Frame, area: Rect, g: Gallery, picture: Picture, now: u64) -> u64 {
+    let elapsed = g.elapsed(now)
+    f.image(area, picture.at(elapsed), g.view)
+    if g.paused || !picture.animated() || area.w == 0 || area.h == 0 { return 0 }
+    now + picture.delay_ms(elapsed)
+}
+
+test "gallery pauses on the current frame and resets when wrapping" {
+    let g = Gallery {}
+    g.start(10)
+    assert g.key('P', 2, 35) && g.elapsed(90) == 25
+    assert g.key('P', 2, 100) && g.elapsed(105) == 30
+    assert g.key('+', 2, 110) && g.view.zoom == 125
+    assert g.key('L', 2, 110) && g.view.pan_x == 20
+    assert !g.key(terminal.KEY_RIGHT, 1, 111)
+    assert g.key(terminal.KEY_LEFT, 2, 112) && g.selected == 1 && g.view.zoom == 100
+    assert g.key(terminal.KEY_RIGHT, 2, 113) && g.selected == 0 && g.elapsed(115) == 2
+}
