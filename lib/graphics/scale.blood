@@ -1,0 +1,149 @@
+namespace pulse
+
+@derive(Copy, Eq)
+pub enum ImageFit { Contain, Cover, Stretch }
+
+@derive(Copy, Eq)
+pub enum ImageFilter { Nearest, Bilinear }
+
+pub struct ImageView {
+    pub zoom: u64 = 100
+    pub pan_x: i64 = 0
+    pub pan_y: i64 = 0
+    pub crop: Option<Rect> = .None
+    pub fit: ImageFit = .Contain
+    pub filter: ImageFilter = .Nearest
+}
+
+priv fn image_source(pic: image.Image, view: ImageView) -> Rect {
+    let w = pic.w.to_u64()
+    let h = pic.h.to_u64()
+    if w == 0 || h == 0 || w * h > pic.pixels.len() / 4 { return Rect {} }
+    if view.crop is .Some(r) {
+        if r.x >= w || r.y >= h { return Rect {} }
+        return Rect { x: r.x, y: r.y, w: smaller(r.w, w-r.x), h: smaller(r.h, h-r.y) }
+    }
+    Rect { w, h }
+}
+
+/// Center the destination in cells. Below 100% zoom the destination shrinks.
+pub fn image_layout(area: Rect, pic: image.Image, view: ImageView, cell_w: u64, cell_h: u64) -> Rect {
+    let src = image_source(pic, view)
+    if src.w == 0 || src.h == 0 || area.w == 0 || area.h == 0 || cell_w == 0 || cell_h == 0 || view.zoom == 0 { return Rect {} }
+    let w = area.w
+    let h = area.h
+    if view.fit == .Contain {
+        let wide = src.w.to_f64() * cell_h.to_f64()
+        let tall = src.h.to_f64() * cell_w.to_f64()
+        if area.h.to_f64() * wide < area.w.to_f64() * tall {
+            w = (area.h.to_f64() * wide / tall).to_u64()
+        } else {
+            h = (area.w.to_f64() * tall / wide).to_u64()
+        }
+    }
+    if view.zoom < 100 {
+        w = w / 100 * view.zoom + w % 100 * view.zoom / 100
+        h = h / 100 * view.zoom + h % 100 * view.zoom / 100
+    }
+    area.center(std.num.max(1u64, w), std.num.max(1u64, h))
+}
+
+priv fn pan_offset(room: u64, pan: i64) -> u64 {
+    room * (std.num.clamp(pan, -100i64, 100i64) + 100).to_u64() / 200
+}
+
+priv fn image_window(src: Rect, view: ImageView, width: u64, height: u64) -> Rect {
+    let w = src.w
+    let h = src.h
+    if view.fit == .Cover {
+        w = smaller(src.w, src.h * width / height)
+        h = smaller(src.h, src.w * height / width)
+    }
+    let zoom = std.num.max(100u64, view.zoom)
+    w = std.num.max(1u64, w * 100 / zoom)
+    h = std.num.max(1u64, h * 100 / zoom)
+    Rect { x: src.x + pan_offset(src.w-w, view.pan_x), y: src.y + pan_offset(src.h-h, view.pan_y), w, h }
+}
+
+priv fn sample_axis(pos: u64, size: u64, output: u64) -> (u64, u64, f64) {
+    let p = std.num.clamp((pos.to_f64()+0.5) * size.to_f64() / output.to_f64() - 0.5, 0.0, (size-1).to_f64())
+    let i = p.to_u64()
+    (i, smaller(i+1, size-1), p-i.to_f64())
+}
+
+priv fn black_channel(pic: image.Image, i: u64, c: u64) -> u32 {
+    pic.pixels[i+c].to_u32() * pic.pixels[i+3].to_u32()
+}
+
+/// Scale to exact pixel dimensions after layout, compositing RGBA over black.
+pub fn image_scale(pic: image.Image, view: ImageView, width: u64, height: u64) -> image.Image {
+    let src = image_source(pic, view)
+    // Bound the RGBA allocation to 64 MiB before multiplying dimensions.
+    if src.w == 0 || src.h == 0 || view.zoom == 0 || width == 0 || height == 0 || width > 16_777_216u64 / height {
+        return image.Image { w: 0, h: 0, pixels: [] }
+    }
+    let r = image_window(src, view, width, height)
+    let stride = pic.w.to_u64()
+    let pixels = Vec.with_capacity<u8>(width * height * 4)
+    for y in 0u64..height {
+        if view.filter == .Nearest {
+            let row = (r.y + y*r.h/height) * stride + r.x
+            for x in 0u64..width {
+                let i = (row + x*r.w/width) * 4
+                for c in 0u64..3 { pixels.push((black_channel(pic, i, c)/255).to_u8()) }
+                pixels.push(255)
+            }
+        } else {
+            let (y0, y1, fy) = sample_axis(y, r.h, height)
+            let top = (r.y+y0)*stride + r.x
+            let bottom = (r.y+y1)*stride + r.x
+            for x in 0u64..width {
+                let (x0, x1, fx) = sample_axis(x, r.w, width)
+                for c in 0u64..3 {
+                    let a = black_channel(pic, (top+x0)*4, c).to_f64() * (1.0-fx) + black_channel(pic, (top+x1)*4, c).to_f64() * fx
+                    let b = black_channel(pic, (bottom+x0)*4, c).to_f64() * (1.0-fx) + black_channel(pic, (bottom+x1)*4, c).to_f64() * fx
+                    pixels.push(((a*(1.0-fy) + b*fy)/255.0).round().to_u8())
+                }
+                pixels.push(255)
+            }
+        }
+    }
+    image.Image { w: width.to_u32(), h: height.to_u32(), pixels }
+}
+
+test "image scale layout respects cells crop and malformed input" {
+    let area = Rect { x: 1, y: 2, w: 8, h: 4 }
+    let pic = image.Image { w: 2, h: 1, pixels: [1,0,0,255, 2,0,0,255] }
+    assert image_layout(area, pic, ImageView {}, 1, 2) == Rect { x: 1, y: 3, w: 8, h: 2 }
+    assert image_layout(area, pic, ImageView { fit: .Cover }, 1, 2) == area
+    assert image_layout(area, pic, ImageView { fit: .Stretch, zoom: 50 }, 1, 2) == Rect { x: 3, y: 3, w: 4, h: 2 }
+    let crop = ImageView { crop: .Some(Rect { x: 1, w: 10, h: 10 }) }
+    assert image_layout(area, pic, crop, 1, 2) == area
+    assert image_scale(pic, crop, 1, 1).pixels[0] == 2
+    let bad = image.Image { w: 2, h: 1, pixels: [1,0,0,255] }
+    assert image_layout(area, bad, ImageView {}, 1, 2) == Rect {}
+    assert image_scale(bad, ImageView {}, 1, 1).pixels.is_empty()
+    assert image_scale(pic, ImageView {}, 0, 1).pixels.is_empty()
+    assert image_scale(pic, ImageView {}, std.u64.MAX, 2).pixels.is_empty()
+    assert image_scale(pic, ImageView { crop: .Some(Rect { x: 2, w: 1, h: 1 }) }, 1, 1).pixels.is_empty()
+    assert image_scale(pic, ImageView { fit: .Cover, pan_x: 100 }, 1, 1).pixels[0] == 2
+}
+
+test "image scale nearest preserves half block sampling and clamps pan" {
+    let pic = image.Image { w: 1, h: 4, pixels: [255,0,0,128, 2,0,0,255, 3,0,0,255, 4,0,0,255] }
+    let scaled = image_scale(pic, ImageView {}, 1, 2)
+    assert scaled.pixels == [128,0,0,255, 3,0,0,255]
+    assert image_scale(pic, ImageView { fit: .Cover }, 1, 2).pixels[0] == 2
+    assert image_scale(pic, ImageView { zoom: 200, pan_y: 150 }, 1, 2).pixels[0] == 3
+    assert image_scale(pic, ImageView { zoom: 200, pan_y: -100 }, 1, 2).pixels[0] == 128
+}
+
+test "image scale bilinear blends opaque contributions and clamps edges" {
+    let pic = image.Image { w: 2, h: 2, pixels: [255,0,0,255, 0,255,0,0, 0,0,255,255, 0,0,0,255] }
+    let view = ImageView { filter: .Bilinear }
+    assert image_scale(pic, view, 1, 1).pixels == [64,0,64,255]
+    let scaled = image_scale(pic, view, 3, 3)
+    assert scaled.pixels[0] == 255
+    assert scaled.pixels[4] == 128
+    assert scaled.pixels[26] == 255
+}
