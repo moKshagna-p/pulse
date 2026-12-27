@@ -21,6 +21,8 @@ struct Target { id: u64, area: Rect }
 struct Watch { id: u64, area: Rect, values: Vec<u64>, pass: u64, theme: Theme }
 
 pub struct Frame {
+    pub image_protocol: ImageProtocol = .Blocks
+    pixels: ImageLayer = ImageLayer {}
     watches: Vec<Watch> = []
     pass: u64 = 0
     pub theme: Theme = Theme {}
@@ -50,6 +52,7 @@ pub fn Frame.area(f: Frame) -> Rect {
 /// Headless comparison of styled cells, visible cursor, focus and ordered hit targets before presentation.
 pub fn Frame.matches(f: Frame, other: Frame) -> bool {
     let area = f.area()
+    if f.pixels.output != other.pixels.output { return false }
     if area != other.area() || f.focus != other.focus || f.targets.len() != other.targets.len() { return false }
     if f.screen.grid.cursor_visible != other.screen.grid.cursor_visible { return false }
     if f.screen.grid.cursor_visible && (f.screen.grid.cursor_col != other.screen.grid.cursor_col ||
@@ -66,6 +69,7 @@ pub fn Frame.matches(f: Frame, other: Frame) -> bool {
 }
 
 pub fn Frame.begin(mut f: Frame) {
+    f.pixels.begin()
     f.watches.clear()
     f.overlay = Rect {}
     terminal.clear(mut f.screen.grid)
@@ -148,6 +152,7 @@ pub fn Frame.route(mut f: Frame, ev: terminal.Event) -> Input {
 
 /// Retain cells only. Re-register targets and the cursor on every pass.
 pub fn Frame.begin_incremental(mut f: Frame) {
+    f.pixels.begin()
     let pass = f.pass
     if !f.watches.is_empty() { f.watches.retain({ w => w.pass == pass }) }
     f.pass = pass.wrapping_add(1)
@@ -165,6 +170,7 @@ fn Input.actionable(e: Input) -> bool {
 fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut S, mut Frame, bool) -> (), update: (mut S, move Input) -> bool, poll: (mut S) -> Poll, caps: Option<terminal.Caps>) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let size = host.size()
     let f = if caps is .Some(c) { Frame.from_caps(size.ws_col, size.ws_row, c) } else { Frame.new(size.ws_col, size.ws_row) }
+    defer f.close_images(mut host)
     let buf: [u8; 4096] = [0u8; 4096]
     let rev = 0u64
     let deadline = 0u64
@@ -172,6 +178,7 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
     let full = true
     loop {
         if full { f.begin() } else { f.begin_incremental() }
+        if full { f.image_size(host.size()) }
         draw(mut state, mut f, full)
         full = !incremental
         if f.focus != 0 {
@@ -184,8 +191,7 @@ fn drive<S>(mut host: terminal.Host, incremental: bool, mut state: S, draw: (mut
             }
         }
         rev += 1
-        let bytes = f.screen.present(rev)
-        if !host.show(mut f.screen, bytes) { return 1 }
+        if !f.show(mut host, rev) { return 1 }
         if interval != f.interval_ms {
             interval = f.interval_ms
             deadline = 0

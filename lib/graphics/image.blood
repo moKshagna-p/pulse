@@ -1,0 +1,128 @@
+namespace pulse
+
+struct ImageLayer {
+    cw: u64 = 0
+    ch: u64 = 0
+    count: u64 = 0
+    output: str = ""
+    cleanup: str = ""
+    previous: str = ""
+    repaint: bool = false
+    previous_repaint: bool = false
+}
+
+fn ImageLayer.begin(mut layer: ImageLayer) {
+    layer.count = 0
+    layer.output = ""
+    layer.cleanup = ""
+    layer.repaint = false
+}
+
+/// Update pixel geometry on startup and resize in custom event loops.
+pub fn Frame.image_size(mut f: Frame, size: terminal.Winsize) {
+    f.pixels.cw = size.ws_xpixel.to_u64() / std.num.max(1u64, size.ws_col.to_u64())
+    f.pixels.ch = size.ws_ypixel.to_u64() / std.num.max(1u64, size.ws_row.to_u64())
+}
+
+priv fn Frame.native_image(mut f: Frame, area: Rect, pic: image.Image, view: ImageView) -> bool {
+    let mode = f.image_protocol
+    if mode == .Blocks || f.pixels.count >= 8 { return false }
+    let known = f.pixels.cw > 0 && f.pixels.ch > 0
+    if mode == .Sixel && !known { return false }
+    let cw = if known { f.pixels.cw } else { 8u64 }
+    let ch = if known { f.pixels.ch } else { 16u64 }
+    let r = image_layout(area, pic, view, cw, ch)
+    let w = r.w * cw
+    let h = r.h * ch
+    if w == 0 || h == 0 { return false }
+    while w * h > 1048576 {
+        if mode == .Sixel { return false }
+        w = std.num.max(1u64, w / 2)
+        h = std.num.max(1u64, h / 2)
+    }
+    let id = 1347767297u64 + f.pixels.count
+    let data = image_payload(mode, image_scale(pic, view, w, h), r.w, r.h, id)
+    if data.is_empty() { return false }
+    f.clear_area(r)
+    f.pixels.count += 1
+    f.pixels.output.push("\x1b7\x1b[${r.y+1};${r.x+1}H")
+    f.pixels.output.push(data)
+    f.pixels.output.push("\x1b8")
+    if mode == .Kitty {
+        f.pixels.cleanup.push("\x1b_Ga=d,d=I,i=$id,q=2;\x1b\\")
+    } else {
+        f.pixels.repaint = true
+        f.pixels.cleanup.push("\x1b7")
+        for y in r.y..r.y+r.h { f.pixels.cleanup.push("\x1b[${y+1};${r.x+1}H\x1b[${r.w}X") }
+        f.pixels.cleanup.push("\x1b8")
+    }
+    true
+}
+
+/// Remove the last frame's placements before closing a custom terminal session.
+pub fn Frame.close_images(mut f: Frame, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if !f.pixels.previous.is_empty() { let _ = host.write(f.pixels.previous) }
+}
+
+/// Present cells and the current image layer. Submit native images on every draw.
+pub fn Frame.show(mut f: Frame, mut host: terminal.Host, rev: u64) -> bool needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if !f.pixels.previous.is_empty() && !host.write(f.pixels.previous) { return false }
+    if f.pixels.previous_repaint { terminal.invalidate(mut f.screen.grid) }
+    let bytes = f.screen.present(rev)
+    if !host.show(mut f.screen, bytes) { return false }
+    f.pixels.previous = f.pixels.cleanup.clone()
+    f.pixels.previous_repaint = f.pixels.repaint
+    f.pixels.output.is_empty() || host.write(f.pixels.output)
+}
+
+priv fn image_pixel(pic: image.Image, i: u64) -> terminal.Color {
+    terminal.rgb(pic.pixels[i], pic.pixels[i+1], pic.pixels[i+2])
+}
+
+/// Fit decoded RGBA into the visible area, blending transparency over black.
+pub fn Frame.image(mut f: Frame, bounds: Rect, pic: image.Image, view: ImageView = ImageView {}) {
+    let area = f.visible(bounds)
+    let r = image_layout(area, pic, view, 1, 2)
+    if r.w == 0 || r.h == 0 { return }
+    if f.screen.look.depth == .Mono { f.text(area, "Image ${pic.w} x ${pic.h}", f.theme.muted); return }
+    let clip = terminal.clip_rect(f.screen.grid)
+    let target_rect = terminal.rect(area.x, area.y, area.w, area.h)
+    if clip.intersect(target_rect) == target_rect && f.native_image(area, pic, view) { return }
+    let scaled = image_scale(pic, view, r.w, r.h*2)
+    if scaled.w == 0 { return }
+    for y in 0u64..r.h {
+        for x in 0u64..r.w {
+            let i = (2*y*r.w+x)*4
+            let top = image_pixel(scaled, i)
+            let bottom = image_pixel(scaled, i+4*r.w)
+            terminal.put_char(mut f.screen.grid, r.x+x, r.y+y, std.text.Char(9600), terminal.style_fg_bg(top, bottom))
+        }
+    }
+}
+
+test "image fits the visible area and ignores incomplete pixels" {
+    let f = Frame.new(4, 2)
+    let area = Rect { x: 1, y: 1, w: 12, h: 5 }
+    f.image(area, image.Image { w: 1, h: 2, pixels: [255,0,0,255] })
+    f.image(Rect {}, image.Image { w: 1, h: 1, pixels: [0,0,0,255] })
+    let expected = Frame.new(4, 2)
+    assert f.matches(expected)
+    f.image(area, image.Image { w: 1, h: 2, pixels: [255,0,0,128, 0,0,255,255] })
+    terminal.put_char(mut expected.screen.grid, 2, 1, std.text.Char(9600), terminal.style_fg_bg(terminal.rgb(128,0,0), terminal.rgb(0,0,255)))
+    assert f.matches(expected)
+}
+
+test "native image placement follows the frame and falls back without sixel geometry" {
+    let f = Frame.new(2, 1)
+    let pic = image.Image { w: 1, h: 1, pixels: [255,0,0,255] }
+    f.image_protocol = .Kitty
+    f.image(f.area(), pic)
+    assert !f.matches(Frame.new(2, 1))
+    assert f.pixels.output.starts_with("\x1b7\x1b[1;1H\x1b_Ga=T")
+    assert f.pixels.cleanup.contains("a=d,d=I,i=1347767297")
+    f.begin()
+    assert f.matches(Frame.new(2, 1))
+    f.image_protocol = .Sixel
+    f.image(f.area(), pic)
+    assert f.pixels.output.is_empty() && !f.matches(Frame.new(2, 1))
+}
