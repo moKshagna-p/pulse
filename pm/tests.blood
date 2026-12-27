@@ -48,16 +48,16 @@ test "package failed imports, bad profile names and corrupt rollback leave curre
         let root = "$home/.local/share/pulse-pm"
         let profile = "$root/profiles/default"
         tool("$home/hello", "one")?
-        assert try { run(home, ["install", "$home/hello", "$home/missing"])?; false } catch { _ => true }
+        assert try { run(home, ["install", "$home/hello", "$home/missing"])?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, _ => ? }
         assert current(profile)? == "1"
-        assert try { run(home, ["use", "../store"])?; false } catch { _ => true }
+        assert try { run(home, ["use", "../store"])?; false } catch { Problem { .. } => true, _ => ? }
         run(home, ["install", "$home/hello"])?
         let stored = std.sys.Fs.read_link("$root/active/bin/hello")?
         assert (std.sys.Fs.stat(stored)?.mode & 0o222) == 0
         tool(stored, "edited")?
-        assert try { run(home, ["verify"])?; false } catch { _ => true }
+        assert try { run(home, ["verify"])?; false } catch { Problem { .. } => true, _ => ? }
         run(home, ["rollback"])?
-        assert try { run(home, ["rollback", "2"])?; false } catch { _ => true }
+        assert try { run(home, ["rollback", "2"])?; false } catch { Problem { .. } => true, _ => ? }
         assert current(profile)? == "1"
     }
 }
@@ -73,7 +73,7 @@ test "package app links stay in bundle, setup is repeatable and rollback restore
         std.sys.write_text("$app/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>demo</string></dict></plist>")?
         tool("$mac/demo", "demo")?
         std.sys.Fs.symlink("/bin/sh", "$mac/current")?
-        assert try { run(home, ["install", app.clone()])?; false } catch { _ => true }
+        assert try { run(home, ["install", app.clone()])?; false } catch { Problem { .. } => true, _ => ? }
         std.sys.Fs.remove("$mac/current")?
         std.sys.Fs.symlink("demo", "$mac/current")?
         run(home, ["install", app.clone()])?
@@ -99,11 +99,11 @@ test "package redirected links are rejected and setup never overwrites files" {
         let link = "$home/.local/share/pulse-pm/active/bin/hello"
         std.sys.Fs.remove(link)?
         std.sys.Fs.symlink("$home/hello", link)?
-        assert try { run(home, ["verify"])?; false } catch { _ => true }
-        assert try { run(home, ["install", "$home/hello"])?; false } catch { _ => true }
+        assert try { run(home, ["verify"])?; false } catch { Problem { .. } => true, _ => ? }
+        assert try { run(home, ["install", "$home/hello"])?; false } catch { Problem { .. } => true, _ => ? }
         std.sys.Fs.make_dir_all("$home/.local/bin")?
         std.sys.write_text("$home/.local/bin/pulse", "mine")?
-        assert try { run(home, ["setup"])?; false } catch { _ => true }
+        assert try { run(home, ["setup"])?; false } catch { Problem { .. } => true, _ => ? }
         assert read("$home/.local/bin/pulse")? == "mine"
     }
 }
@@ -136,9 +136,9 @@ test "package bottle metadata selects the matching platform and rejects untruste
     let universal = parse_bottle(raw.replace("arm64_tahoe", "all"), "tool", "arm64_sonoma")?
     assert universal.sha == sha && universal.deps.is_empty()
     assert bottle.relocate && bottle.deps.len() == 1 && bottle.deps[0] == "lib"
-    assert try { let _bad = parse_bottle(raw.replace("ghcr.io", "example.org"), "tool", "arm64_tahoe")?; false } catch { _ => true }
-    assert try { let _bad = parse_bottle(raw.replace(":any", "/opt/homebrew"), "tool", "arm64_tahoe")?; false } catch { _ => true }
-    assert try { let _bad = parse_bottle(raw, "tool", "arm64_sonoma")?; false } catch { _ => true }
+    assert try { let _bad = parse_bottle(raw.replace("ghcr.io", "example.org"), "tool", "arm64_tahoe")?; false } catch { Problem { .. } => true, _ => ? }
+    assert try { let _bad = parse_bottle(raw.replace(":any", "/opt/homebrew"), "tool", "arm64_tahoe")?; false } catch { Problem { .. } => true, _ => ? }
+    assert try { let _bad = parse_bottle(raw, "tool", "arm64_sonoma")?; false } catch { Problem { .. } => true, _ => ? }
     assert !formula_name("../tool") && !formula_name("./tool") && !formula_name("Demo.app") && formula_name("openssl@3")
     assert library_path("@@HOMEBREW_CELLAR@@/jq/1.8.2/lib/libjq.dylib")? == "jq/lib/libjq.dylib"
     assert library_path("@@HOMEBREW_PREFIX@@/opt/pcre2/lib/libpcre2.dylib")? == "pcre2/lib/libpcre2.dylib"
@@ -159,7 +159,7 @@ test "package bottle checksum precedes extraction, commands are atomic and rollb
         let bottle = Bottle { name: "demo", version: "1", url: "", sha: "wrong", deps: [], relocate: false }
         let tree = "$home/stage/demo"
         std.sys.Fs.make_dir_all(tree)?
-        assert try { unpack(home, tree, bottle)?; false } catch { Problem { message } => message.contains("Checksum mismatch"), _ => false }
+        assert try { unpack(home, tree, bottle)?; false } catch { Problem { message } => message.contains("Checksum mismatch"), _ => ? }
         assert !std.sys.Fs.exists("$tree/demo")?
         bottle.sha = content("$home/archive")?
         unpack(home, tree, bottle)?
@@ -171,7 +171,7 @@ test "package bottle checksum precedes extraction, commands are atomic and rollb
         assert command("$root/active/bin/one", [])? == "first"
         assert command("$root/active/bin/two", [])? == "second"
         tool("$home/one", "conflict")?
-        assert try { run(home, ["install", "$home/one"])?; false } catch { Problem { message } => message.contains("conflict"), _ => false }
+        assert try { run(home, ["install", "$home/one"])?; false } catch { Problem { message } => message.contains("conflict"), _ => ? }
         assert current(profile)? == "2"
         run(home, ["remove", "demo"])?
         assert !std.sys.Fs.exists("$root/active/bin/one")?
@@ -199,7 +199,7 @@ test "package library-only formula is reusable offline and still checked for tam
         run(home, ["prefix", "demo"])?
         assert current(profile)? == "2" && std.sys.Fs.list("$root/active/bin")?.is_empty()
         std.sys.write_text("$root/store/$key/demo/demo/include/test.h", "corrupt")?
-        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => false }
+        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => ? }
         assert current(profile)? == "2"
     }
 }
@@ -209,12 +209,12 @@ test "package casks accept one pinned ZIP or DMG app and reject scripts or incom
     let raw = "{\"token\":\"demo\",\"disabled\":false,\"variations\":{},\"url\":\"https://example.org/demo.zip\",\"sha256\":\"$sha\",\"depends_on\":{\"macos\":{\">=\":[\"15\"]}},\"artifacts\":[{\"app\":[\"Demo.app\"]},{\"zap\":[]}]}"
     assert parse_cask(raw.replace(".zip", ".dmg"), "demo", 26)?.app == "Demo.app"
     assert parse_cask(raw, "demo", 26)?.app == "Demo.app"
-    assert try { let _bad = parse_cask(raw, "demo", 14)?; false } catch { _ => true }
+    assert try { let _bad = parse_cask(raw, "demo", 14)?; false } catch { Problem { .. } => true, _ => ? }
     for word in ["postflight", "pkg", "installer"] {
-        assert try { let _bad = parse_cask(raw.replace("zap", word), "demo", 26)?; false } catch { _ => true }
+        assert try { let _bad = parse_cask(raw.replace("zap", word), "demo", 26)?; false } catch { Problem { .. } => true, _ => ? }
     }
     for bad in [raw.replace(sha, "no_check"), raw.replace("Demo.app", "../Demo.app"), raw.replace("https:", "http:"), raw.replace(".zip", ".pkg"), raw.replace(sha, sha.replace("a", "z"))] {
-        assert try { let _bad = parse_cask(bad, "demo", 26)?; false } catch { _ => true }
+        assert try { let _bad = parse_cask(bad, "demo", 26)?; false } catch { Problem { .. } => true, _ => ? }
     }
 }
 
@@ -269,10 +269,10 @@ test "package cached upgrade verifies the active tree and rejects a corrupted de
         let exe = std.sys.Fs.resolve("$root/active/bin/demo")?
         assert std.sys.Fs.stat(exe)?.inode == std.sys.Fs.stat("$dir/bin/demo")?.inode
         let _mode = command("/bin/chmod", ["700", exe.clone()])?
-        assert try { run(home, ["upgrade", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => false }
+        assert try { run(home, ["upgrade", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => ? }
         assert current(profile)? == "2"
         run(home, ["use", "other"])?
-        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt cached"), _ => false }
+        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt cached"), _ => ? }
         let _cleanup = command("/bin/chmod", ["-R", "u+w", "$root/store"])?
     }
 }
