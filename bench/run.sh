@@ -4,6 +4,28 @@ cd "$(dirname "$0")/.."
 if ! command -v blood >/dev/null 2>&1; then
     export PATH="$PATH:$PWD/../.codex/blood/bin"
 fi
+if [ "${1:-}" = "--yazi" ] || [ "${1:-}" = "--yazi-heavy" ] || [ "${1:-}" = "--yazi-real" ]; then
+    if [ "$1" != "--yazi" ]; then
+        export PATH="$PATH:$PWD/.codex/chafa-local/bin"
+        command -v chafa >/dev/null || { echo "Install chafa for Yazi image previews" >&2; exit 1; }
+        chafa --version
+    fi
+    upstream=$(command -v yazi) || { echo "Install yazi to run the benchmark" >&2; exit 1; }
+    "$upstream" --version
+    mkdir -p .codex
+    blood build files.main --release -o .codex/files-bench
+    if [ "$1" = "--yazi-real" ]; then
+        exec uv run --with pillow==11.3.0 bench/run.py "$1" .codex/files-bench "$upstream"
+    fi
+    exec uv run bench/run.py "$1" .codex/files-bench "$upstream"
+fi
+if [ "${1:-}" = "--git" ]; then
+    upstream=$(command -v lazygit) || { echo "Install lazygit to run the benchmark" >&2; exit 1; }
+    "$upstream" --version
+    mkdir -p .codex
+    blood build gitui.main --release -o .codex/gitui-bench
+    exec uv run bench/run.py --git .codex/gitui-bench "$upstream"
+fi
 if [ "${1:-}" = "--fzf-native" ] || [ "${1:-}" = "--fzf-scan" ]; then
     upstream=$(command -v fzf) || { echo "Install fzf to run the benchmark" >&2; exit 1; }
     "$upstream" --version
@@ -41,7 +63,7 @@ if [ "${1:-}" = "--bfzf" ]; then
     exec uv run bench/bfzf.py
 fi
 if [ "${1:-}" = "--verify" ]; then
-    python3 -B -m unittest discover -s bench -p test_regression.py
+    python3 -B -m unittest discover -s bench -p "test_*.py"
     blood --frozen check
     blood --frozen test --release
     scratch=$(mktemp -d)

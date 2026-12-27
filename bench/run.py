@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte==0.8.2", "psutil>=6,<8"]
 # ///
-"""Run bench/run.sh [--fzf-native | --fzf-full | --fzf | --less | --outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
+"""Run bench/run.sh [--yazi-real | --yazi-heavy | --yazi | --git | --fzf-native | --fzf-full | --fzf | --less | --outline [baseline] | --startup | --standard | --blood | --ops | --kit | --compact | --pages | --async | --releases [baseline]]."""
 
 import errno, os, pty, select, statistics, sys, tempfile, termios, time
 import psutil, pyte
@@ -10,6 +10,10 @@ import psutil, pyte
 
 # pyte 0.8.2 omits CSI S/T. Scroll the active margins, preserving the cursor.
 class Screen(pyte.Screen):
+    def report_device_status(self, mode, private=False):
+        if not private:
+            super().report_device_status(mode)
+
     def scroll_up(self, count=1):
         self.scroll(count, self.delete_lines)
 
@@ -91,7 +95,7 @@ def dashboard():
 
 
 def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
-            stdin_path=None, expected_output=None, stdin_fd=None):
+            stdin_path=None, expected_output=None, stdin_fd=None, answer_da=False, screen_target=False, startup_timeout=2):
     _, target = next(events)
     screen = Screen(size[1], size[0])
     stream = Stream(screen)
@@ -111,6 +115,12 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
         t = proc.cpu_times()
         return t.user + t.system
 
+    def matches(target):
+        if screen_target:
+            return target(screen)
+        rows = [s.rstrip() for s in screen.display]
+        return target(rows) if callable(target) else rows == target
+
     def frame(key, target):
         total = 0
         for _ in range(releases):
@@ -118,13 +128,14 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
             time.sleep(0.00025)
         start = time.perf_counter_ns()
         if key is not None:
-            os.write(fd, bytes([key]))
+            os.write(fd, key if isinstance(key, bytes) else bytes([key]))
         while True:
             if not select.select([fd], [], [], 2)[0]:
                 raise RuntimeError(
                     (
                         app,
                         key,
+                        screen.display[:12] if callable(target) else
                         [(a, b) for a, b in zip(target, screen.display) if a != b.rstrip()][:2],
                         screen.display[:2],
                         screen.display[-1],
@@ -138,24 +149,31 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
             if not total:
                 first = received
             # Drain queued chunks before emulator work delays the next read.
-            chunks = [data]
-            while select.select([fd], [], [], 0.0002)[0]:
+            chunks = [(received, data)]
+            quiet = 0.025 if screen_target and isinstance(key, bytes) and len(key) > 1 else 0.0002
+            while select.select([fd], [], [], quiet)[0]:
                 data = os.read(fd, 65536)
                 if not data:
                     raise EOFError(f"{app} exited during frame")
                 received = time.perf_counter_ns() - start
-                chunks.append(data)
-            data = b"".join(chunks)
-            total += len(data)
-            stream.feed(data)
-            if [s.rstrip() for s in screen.display] == target:
-                return first / 1000, total, received / 1000
+                chunks.append((received, data))
+            visible = None
+            for received, data in chunks:
+                total += len(data)
+                stream.feed(data)
+                if screen_target and not matches(target):
+                    visible = None
+                elif callable(target) and visible is None and (screen_target or matches(target)):
+                    visible = received
+            if visible is not None or matches(target):
+                return first / 1000, total, (visible or received) / 1000
 
     try:
         # Timestamp PTY reads before replay. Exclude the quiet interval and pyte.
         startup = None
         startup_bytes = 0
-        deadline = time.monotonic() + 2
+        da_tail = b""
+        deadline = time.monotonic() + startup_timeout
         while startup is None:
             chunks = []
             while time.monotonic() < deadline:
@@ -165,10 +183,15 @@ def measure(app, args, events, steps, size, releases=0, warmup=0, quit_key=b"q",
                 if not data:
                     raise RuntimeError(f"{app} exited during startup")
                 chunks.append((time.perf_counter_ns(), data))
+                if answer_da:
+                    probe = da_tail + data
+                    if b"\x1b[0c" in probe:
+                        os.write(fd, b"\x1b[?1;2c")
+                    da_tail = probe[-3:]
             for received, data in chunks:
                 stream.feed(data)
                 startup_bytes += len(data)
-                if [s.rstrip() for s in screen.display] == target:
+                if matches(target):
                     if startup is None:
                         startup = (received - started) / 1e6
                 else:
@@ -330,6 +353,18 @@ if __name__ == "__main__":
         print("Verified open pipe, stdin filtering, follow, scrolling, truncation and rotation")
         sys.exit(0)
 
+    if sys.argv[1:2] == ["--yazi-real"]:
+        from files import benchmark_real
+        benchmark_real(measure, *sys.argv[2:])
+        sys.exit(0)
+    if sys.argv[1:2] in (["--yazi"], ["--yazi-heavy"]):
+        from files import benchmark
+        benchmark(measure, *sys.argv[2:], heavy=sys.argv[1] == "--yazi-heavy")
+        sys.exit(0)
+    if sys.argv[1:2] == ["--git"]:
+        from git_client import benchmark
+        benchmark(measure, *sys.argv[2:])
+        sys.exit(0)
     if sys.argv[1:2] in (["--fzf"], ["--fzf-full"], ["--fzf-native"]):
         from finder import benchmark
         benchmark(measure, *sys.argv[2:], native=sys.argv[1] == "--fzf-native")
