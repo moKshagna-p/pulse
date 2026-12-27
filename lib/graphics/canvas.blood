@@ -116,7 +116,7 @@ pub fn Frame.layer(mut f: Frame, mut c: Canvas) {
         if d.mask == 0 { continue }
         let x = c.area.x + i % c.area.w
         let y = c.area.y + i / c.area.w
-        terminal.put_braille(mut f.screen.grid, x, y, d.mask, terminal.style_fg(d.color))
+        terminal.put_braille(mut f.screen.grid, x, y, d.mask, terminal.style_fg_bg(d.color, f.theme.text.bg))
         c.dots[i] = Dots {}
     }
 }

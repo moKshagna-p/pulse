@@ -25,7 +25,7 @@ fn Frame.code_line(mut f: Frame, area: Rect, line: str) {
                 if b == c { break }
                 if b == 92 && i < line.len() { i += 1 }
             }
-            style = terminal.style_fg(terminal.ansi(2))
+            style = f.theme.foreground(f.theme.success)
         } else if word_byte(c) {
             while i < line.len() && word_byte(line.byte(i)) { i += 1 }
             let word = line[start..i]
@@ -35,14 +35,19 @@ fn Frame.code_line(mut f: Frame, area: Rect, line: str) {
     }
 }
 
+/// Classify the original line before horizontal clipping removes its prefix.
+pub fn Theme.diff_style(t: Theme, line: str) -> terminal.Style {
+    if line.starts_with("@@") || line.starts_with("diff ") || line.starts_with("+++ ") || line.starts_with("--- ") { return t.accent }
+    if line.starts_with("+") { return t.foreground(t.success) }
+    if line.starts_with("-") { return t.foreground(t.danger) }
+    t.text
+}
+
 pub fn Frame.document_line(mut f: Frame, area: Rect, line: str, format: Format) {
     if format == .Code { f.code_line(area, line); return }
     let style = f.theme.text
-    if format == .Diff {
-        if line.starts_with("@@") || line.starts_with("diff ") || line.starts_with("+++") || line.starts_with("---") { style = f.theme.accent }
-        else if line.starts_with("+") { style = terminal.style_fg(terminal.ansi(2)) }
-        else if line.starts_with("-") { style = terminal.style_fg(terminal.ansi(1)) }
-    } else if format == .Markdown {
+    if format == .Diff { style = f.theme.diff_style(line) }
+    else if format == .Markdown {
         let n = 0u64
         while n < 6 && n < line.len() && line.byte(n) == 35 { n += 1 }
         // Plain headings are frequent in single-row previews.

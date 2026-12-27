@@ -31,7 +31,7 @@ pub fn Frame.candlesticks(mut f: Frame, area: Rect, samples: Vec<Candle>, bottom
     for i in 0u64..samples.len() {
         let s = samples[i]
         let x = i.to_f64() + 0.5
-        let color = terminal.ansi(if s.close >= s.open { 2u8 } else { 1u8 })
+        let color = if s.close >= s.open { f.theme.success } else { f.theme.danger }
         c.line(Point { x, y: s.low }, Point { x, y: s.high }, color)
         if (s.open < bottom && s.close < bottom) || (s.open > top && s.close > top) { continue }
         let close = std.num.clamp(s.close, bottom, top)

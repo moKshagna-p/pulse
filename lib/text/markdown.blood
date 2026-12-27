@@ -75,6 +75,7 @@ pub fn Frame.markdown_row(mut f: Frame, area: Rect, doc: Markdown, index: u64) {
         let end = smaller(run.end, line.len())
         let style = run.style
         if style.fg == .Default { style.fg = f.theme.text.fg }
+        else if style.fg == terminal.ansi(6) { style.fg = f.theme.accent.fg }
         if style.bg == .Default { style.bg = f.theme.text.bg }
         if start == 0 && line.starts_with("  ") && terminal.attr_has(style.attr, terminal.ATTR_DIM) && end == line.len() {
             f.code_line(row, line)
