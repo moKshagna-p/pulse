@@ -69,6 +69,7 @@ pub fn Frame.begin(mut f: Frame) {
     f.watches.clear()
     f.overlay = Rect {}
     terminal.clear(mut f.screen.grid)
+    if f.theme.text != terminal.default_style() { f.clear_area(f.area()) }
     terminal.hide_cursor(mut f.screen.grid)
     f.targets.clear()
 }

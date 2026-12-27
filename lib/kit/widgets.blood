@@ -6,11 +6,42 @@ pub struct Theme {
     pub accent: terminal.Style = terminal.style_fg(terminal.ansi(6))
     pub active: terminal.Style = terminal.style_fg_bg(terminal.ansi(0), terminal.ansi(6))
     pub muted: terminal.Style = terminal.style_fg(terminal.ansi(8))
+    pub border: terminal.Color = .Default
+    pub surface: terminal.Color = .Default
+    pub success: terminal.Color = terminal.ansi(2)
+    pub warning: terminal.Color = terminal.ansi(3)
+    pub danger: terminal.Color = terminal.ansi(1)
+}
+
+/// Use the frame's color depth to retain reverse-video selection in monochrome.
+pub fn Theme.blood(depth: terminal.ColorDepth = .Truecolor) -> Theme {
+    let ink = terminal.rgb(9, 9, 9)
+    let red = terminal.rgb(255, 66, 88)
+    Theme {
+        text: terminal.style_fg_bg(terminal.rgb(227, 225, 221), ink),
+        muted: terminal.style_fg_bg(terminal.rgb(170, 165, 164), ink),
+        accent: terminal.style_fg_bg(red, ink),
+        active: terminal.style_full(ink, red, if depth == .Mono { terminal.ATTR_REVERSE } else { terminal.ATTR_BOLD }),
+        border: terminal.rgb(100, 62, 67),
+        surface: terminal.rgb(40, 19, 24),
+        success: terminal.rgb(155, 220, 166),
+        warning: terminal.rgb(255, 230, 163),
+        danger: terminal.rgb(255, 126, 137)
+    }
+}
+
+/// Resolve a foreground on the same background as ordinary text.
+pub fn Theme.foreground(t: Theme, color: terminal.Color) -> terminal.Style {
+    terminal.style_fg_bg(color, t.text.bg)
+}
+
+pub fn Theme.edge(t: Theme) -> terminal.Style {
+    if t.border == .Default { t.muted } else { t.foreground(t.border) }
 }
 
 /// Erase a region before replacing shorter text or removing a widget.
 pub fn Frame.clear_area(mut f: Frame, area: Rect) {
-    let _cleared = f.surface(area, terminal.default_style())
+    let _cleared = f.surface(area, f.theme.text)
 }
 
 // Keep the complete cluster that reaches the edge, including trailing combining marks.
@@ -58,7 +89,7 @@ pub fn Frame.text(mut f: Frame, r: Rect, value: str, style: terminal.Style) {
 
 pub fn Frame.panel(mut f: Frame, r: Rect, title: str) -> Rect {
     if r.w < 2 || r.h < 2 { return r }
-    terminal.draw_box(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), .Rounded, f.theme.muted)
+    terminal.draw_box(mut f.screen.grid, terminal.rect(r.x, r.y, r.w, r.h), .Rounded, f.theme.edge())
     f.text(r.inset(1, 0), title, f.theme.accent)
     r.inset(1, 1)
 }

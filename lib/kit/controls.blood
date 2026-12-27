@@ -6,7 +6,7 @@ pub fn Frame.split_pane(mut f: Frame, id: u64, area: Rect, width: u64) -> (Rect,
     let left = body.cols(smaller(width, body.w - smaller(body.w, 1)))
     let handle = body.cols(1)
     let _active = f.register(id, handle)
-    if handle.w > 0 { terminal.vline(mut f.screen.grid, handle.x, handle.y, handle.h, .Rounded, f.theme.muted) }
+    if handle.w > 0 { terminal.vline(mut f.screen.grid, handle.x, handle.y, handle.h, .Rounded, f.theme.edge()) }
     (left, body)
 }
 

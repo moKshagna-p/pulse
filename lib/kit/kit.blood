@@ -43,6 +43,24 @@ pub struct TabItem {
 }
 
 fn Frame.ink(f: Frame, role: ui.tokens.Ink, bg: ui.tokens.Tone, bold: bool) -> terminal.Style {
+    // Preserve the terminal's adaptive light/dark palette for unthemed apps.
+    if (f.theme != Theme {}) {
+        let style = if bg == .Selected { f.theme.active } else { match role {
+            .Text => f.theme.text, .Title => f.theme.text,
+            .Quiet => f.theme.muted,
+            .Faint => f.theme.edge(),
+            .Ok => f.theme.foreground(f.theme.success),
+            .Warn => f.theme.foreground(f.theme.warning),
+            .Danger => f.theme.foreground(f.theme.danger),
+            _ => f.theme.accent,
+        } }
+        if bg != .Selected {
+            if style.bg == .Default { style.bg = f.theme.text.bg }
+            if (bg == .Raised || bg == .Overlay) && f.theme.surface != .Default { style.bg = f.theme.surface }
+        }
+        if bold { style.attr = terminal.attr_with(style.attr, terminal.ATTR_BOLD) }
+        return style
+    }
     let pen = terminal.ink_pen(f.screen.look, role, 0)
     let attr = if bold { terminal.attr_with(pen.attr, terminal.ATTR_BOLD) } else { pen.attr }
     terminal.style_full(pen.fg, terminal.tone_color(f.screen.look, bg), attr)
@@ -151,7 +169,7 @@ pub fn Frame.confirm_dialog(mut f: Frame, title: str, prompt: str, cancel: u64, 
         f.text(body.rows(1), title, f.ink(.Title, .Base, true))
         let _gap = body.rows(1)
         let rule = body.rows(1)
-        terminal.hline(mut f.screen.grid, rule.x, rule.y, rule.w, .Single, f.theme.muted)
+        terminal.hline(mut f.screen.grid, rule.x, rule.y, rule.w, .Single, f.theme.edge())
         let _below = body.rows(1)
     }
     let message = body.rows(body.h - 1)
