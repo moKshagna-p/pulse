@@ -441,6 +441,9 @@ test "package registry limits dependency paths and resolves stable npm ranges" {
     assert js_platform(["darwin"], "darwin") && !js_platform(["!arm64"], "arm64")
     let raw = "{\"name\":\"demo\",\"versions\":{\"1.9.0\":{},\"2.0.0\":{},\"1.10.0\":{\"dist\":{\"integrity\":\"chosen\"}}}}"
     assert js_release(raw, "demo", "^1.0.0")?.integrity == "chosen"
+    let exact = "{\"name\":\"demo\",\"version\":\"1.0.0\",\"os\":[\"linux\"],\"dist\":{\"integrity\":\"chosen\"}}"
+    assert js_release(exact, "demo", "1.0.0")?.os.contains("linux")
+    assert try { let _bad = js_release(exact, "demo", "1.0.1")?; false } catch { Problem { .. } => true, _ => ? }
 }
 
 test "package locked JavaScript install links executables and checks cached archives before extraction" {
@@ -466,5 +469,32 @@ test "package locked JavaScript install links executables and checks cached arch
         std.sys.write_text(archive, "corrupt")?
         assert try { let _bad = js_install_tree(cache, "$dir/second", requests, old, mut additions)?; false } catch { Problem { message } => message.contains("Integrity mismatch"), _ => ? }
         assert !std.sys.Fs.exists("$dir/second/node_modules/@acme/demo")?
+    }
+}
+
+test "package JavaScript receipt detects changed inputs, files, links and archives" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache = tmp.path()
+        let modules = "$cache/node_modules"
+        let pkg = "$modules/.pulse/demo@1.0.0"
+        let archive = "$cache/demo@1.0.0.tgz"
+        std.sys.Fs.make_dir_all(pkg)?
+        std.sys.write_text(archive, "archive")?
+        std.sys.write_text("$pkg/index.js", "safe")?
+        std.sys.Fs.symlink(".pulse/demo@1.0.0", "$modules/demo")?
+        let saved = js_receipt(cache, modules, "a", "bc")
+        assert saved.len() == 64 && saved == js_receipt(cache, modules, "a", "bc")
+        assert saved != js_receipt(cache, modules, "ab", "c")
+        assert saved != js_receipt(cache, modules, "a", "bd")
+        std.sys.write_text("$pkg/index.js", "evil")?
+        let changed = js_receipt(cache, modules, "a", "bc")
+        assert changed != saved
+        std.sys.Fs.remove("$modules/demo")?
+        let missing = js_receipt(cache, modules, "a", "bc")
+        assert missing != changed
+        std.sys.Fs.remove(archive)?
+        assert js_receipt(cache, modules, "a", "bc").is_empty()
     }
 }

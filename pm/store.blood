@@ -33,7 +33,7 @@ fn content(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 // The store hashes one JSON array per entry, in sorted depth-first order.
-fn visit(root: str, path: str, relative: str, mut hash: std.crypto.Sha256) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+fn visit(root: str, path: str, relative: str, mut hash: std.crypto.Sha256, hash_files: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let st = std.sys.Fs.stat(path)?
     let key = quoted(relative)
     if st.kind == .Dir {
@@ -41,7 +41,7 @@ fn visit(root: str, path: str, relative: str, mut hash: std.crypto.Sha256) needs
         let listing = std.sys.Fs.list_lossless(path)?
         check(listing.invalid.is_empty(), "Invalid UTF-8 filename in $path")?
         for child in listing.entries {
-            visit(root, "$path/${child.name}", "$relative/${child.name}", mut hash)?
+            visit(root, "$path/${child.name}", "$relative/${child.name}", mut hash, hash_files)?
         }
     } else if st.kind == .Symlink {
         let link = std.sys.Fs.read_link(path)?
@@ -50,6 +50,7 @@ fn visit(root: str, path: str, relative: str, mut hash: std.crypto.Sha256) needs
         hash.update("[$key, \"link\", ${quoted(link)}]\n")
     } else {
         check(st.kind == .File && (st.mode & 0o6000) == 0, "Unsupported file: $path")?
+        if !hash_files { return }
         let mode = st.mode & 0o111
         let data = content(path)?
         hash.update("[$key, \"file\", $mode, \"$data\"]\n")
@@ -58,7 +59,7 @@ fn visit(root: str, path: str, relative: str, mut hash: std.crypto.Sha256) needs
 
 fn digest(path: str, name: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let hash = std.crypto.Sha256.new()
-    visit(std.sys.Fs.resolve(path)?, path, name, mut hash)?
+    visit(std.sys.Fs.resolve(path)?, path, name, mut hash, true)?
     std.enc.hex_str(hash.finish())
 }
 

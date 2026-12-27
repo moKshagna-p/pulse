@@ -85,6 +85,10 @@ fn js_version(s: str) -> bool {
 fn js_release(raw: str, name: str, spec: str) -> JsPin fails { Problem, std.json.Bad } {
     let doc = std.json.Cursor.new(raw)
     check(doc.field("name")?.as_str()? == name, "Registry name mismatch for $name")?
+    if js_version(spec) {
+        check(doc.field("version")?.as_str()? == spec, "Registry version mismatch for $name")?
+        return js_pin(doc, spec)?
+    }
     let versions = doc.field("versions")?
     let selected = ""
     if spec == "latest" { selected = doc.field("dist-tags")?.field("latest")?.as_str()? }
@@ -99,7 +103,10 @@ fn js_release(raw: str, name: str, spec: str) -> JsPin fails { Problem, std.json
         }
     }
     check(js_version(selected), "No supported stable release for $name@$spec")?
-    let release = versions.field(selected)?
+    js_pin(versions.field(selected)?, selected)?
+}
+
+priv fn js_pin(release: std.json.Cursor, selected: str) -> JsPin fails { std.json.Bad } {
     let integrity = release.field("dist")?.field("integrity")?.as_str()?
     let pin = JsPin { version: selected.clone(), integrity }
     if release.get_field("os")? is .Some(os) { pin.os = os.decode<Vec<str>>()? }

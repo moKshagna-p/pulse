@@ -33,20 +33,29 @@ fn js_requests(doc: std.json.Cursor, parent: str, mut wave: Vec<JsRequest>) fail
     }
 }
 
+priv fn js_host() -> (str, str) needs { std.sys.Env } {
+    let os = if std.os.target() == .MacOs { "darwin" } else { "linux" }
+    let cpu = if std.os.host_arch() == .Some(std.os.CpuArch.Aarch64) { "arm64" } else { "x64" }
+    (os, cpu)
+}
+
 fn js_platform(values: Vec<str>, host: str) -> bool {
     if values.contains("!$host") { return false }
     for value in values { if !value.starts_with("!") { return values.contains(host) || values.contains("any") } }
     true
 }
 
-fn js_unpack(archive: str, target: str, name: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
+fn js_unpack(archive: str, target: str, name: str, version: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
     std.sys.Fs.make_dir_all(target)?
     let _tar = command("/usr/bin/tar", ["-xzf", archive.clone(), "--strip-components", "1", "--no-same-owner", "--no-same-permissions", "--no-xattrs", "-C", target.clone()])?
-    let _validated = digest(target, name)?
+    // SHA-512 already covered the archive. Validate paths, types and permissions without rehashing every file.
+    let hash = std.crypto.Sha256.new()
+    visit(std.sys.Fs.resolve(target)?, target, name, mut hash, false)?
     check(!std.sys.Fs.exists("$target/node_modules")?, "Unsupported bundled dependencies in $name")?
     let raw = project_text("$target/package.json")?
     let doc = std.json.Cursor.new(raw)
     check(doc.field("name")?.as_str()? == name && doc.field("version")?.as_str()? == version, "Package identity mismatch: $name@$version")?
+    raw
 }
 
 fn js_link(modules: str, request: JsRequest, id: str, doc: std.json.Cursor) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
@@ -72,10 +81,17 @@ fn js_link(modules: str, request: JsRequest, id: str, doc: std.json.Cursor) need
         let path = commands.lookup(cmd) ?? ""
         let base = std.sys.Fs.resolve("$modules/.pulse/$id/package")?
         let exe = std.sys.Fs.resolve("$base/$path")?
-        check(js_part(cmd) && !path.starts_with("/") && !path.split("/").contains("..") && exe.starts_with("$base/") && std.sys.Fs.stat(exe)?.kind == .File, "Invalid bin for $name")?
-        let _mode = command("/bin/chmod", ["u+x", exe.clone()])?
+        check(js_part(cmd) && !path.starts_with("/") && !path.split("/").contains("..") && exe.starts_with("$base/"), "Invalid bin for $name")?
+        let st = std.sys.Fs.stat(exe)?
+        check(st.kind == .File, "Invalid bin for $name")?
+        if (st.mode & 0o100) == 0 { let _mode = command("/bin/chmod", ["u+x", exe.clone()])? }
         std.sys.Fs.symlink("../$name/$path", "$dir/.bin/$cmd")?
     }
+}
+
+priv fn js_metadata(name: str, spec: str) -> str {
+    let flat = name.replace("/", "+")
+    if js_version(spec) { "$flat@$spec" } else { flat }
 }
 
 fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock, mut additions: Map<str, str>) -> JsLock needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError, std.json.Bad } {
@@ -87,8 +103,7 @@ fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock
     let installed = Map.new<str, str>()
     let metadata = Set.new<str>()
     let wave = requests.clone()
-    let os = if std.os.target() == .MacOs { "darwin" } else { "linux" }
-    let cpu = if std.os.host_arch() == .Some(std.os.CpuArch.Aarch64) { "arm64" } else { "x64" }
+    let (os, cpu) = js_host()
     while !wave.is_empty() {
         // macOS curl intermittently fails registry transfers with HTTP/2 framing errors.
         let files: Vec<str> = ["--http1.1", "--compressed", "--max-filesize", "33554432", "-H", "Accept: application/vnd.npm.install-v1+json"]
@@ -96,8 +111,10 @@ fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock
         for req in wave {
             let name = req.name
             let key = "$name@${req.spec}"
-            if !old.packages.contains(key) && !pins.contains(key) && metadata.insert(name.clone()) {
-                queue(mut files, "$stage/${name.replace("/", "+")}.json", "https://registry.npmjs.org/${name.replace("/", "%2f")}")
+            let file = js_metadata(name, req.spec)
+            if !old.packages.contains(key) && !pins.contains(key) && metadata.insert(file.clone()) {
+                let suffix = if js_version(req.spec) { "/${req.spec}" } else { "" }
+                queue(mut files, "$stage/$file.json", "https://registry.npmjs.org/${name.replace("/", "%2f")}$suffix")
             }
         }
         check(metadata.len() <= 512 && wave.len() <= 4096, "JavaScript dependency limit exceeded")?
@@ -111,7 +128,7 @@ fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock
             let key = "$name@${req.spec}"
             let flat = name.replace("/", "+")
             if !pins.contains(key) {
-                let pin = if old.packages.lookup(key) is .Some(saved) { saved } else { js_release(read("$stage/$flat.json")?, name, req.spec)? }
+                let pin = if old.packages.lookup(key) is .Some(saved) { saved } else { js_release(read("$stage/${js_metadata(name, req.spec)}.json")?, name, req.spec)? }
                 check(js_version(pin.version) && (req.spec == "latest" || satisfies(triple(pin.version), req.spec)) && pin.integrity.starts_with("sha512-") && pin.integrity.len() == 95, "Invalid lock or missing SHA-512 for $key")?
                 pins.insert(key.clone(), move pin)
             }
@@ -141,16 +158,16 @@ fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock
             let id = "${name.replace("/", "+")}@${pin.version}"
             let target = "$modules/.pulse/$id/package"
             let fresh = !installed.contains(id)
-            if fresh {
+            let raw = if fresh {
                 let cached = "$cache/$id.tgz"
                 let archive = if downloads.contains(id) { "$stage/$id.tgz" } else { cached.clone() }
                 check(js_integrity(archive)? == pin.integrity, "Integrity mismatch for $id")?
-                js_unpack(archive, target, name, pin.version)?
+                let manifest = js_unpack(archive, target, name, pin.version)?
                 if downloads.contains(id) { let _bytes = std.sys.Fs.copy_file_with(archive, cached, std.sys.CopyOptions {})? }
                 installed.insert(id.clone(), pin.integrity.clone())
-            }
+                manifest
+            } else { project_text("$target/package.json")? }
             check(installed.lookup(id) == .Some(pin.integrity.clone()), "Conflicting checksums for $name")?
-            let raw = project_text("$target/package.json")?
             let doc = std.json.Cursor.new(raw)
             if fresh { js_requests(doc, id, mut wave)? }
             js_link(modules, req, id, doc)?
@@ -164,6 +181,43 @@ priv fn js_swap(source: str, target: str, existed: bool) needs { std.sys.Fs } fa
     else { std.sys.Fs.rename(source, target)? }
 }
 
+// Bind the private receipt to file identity and ctime as well as user-settable mtime.
+priv fn js_stamp(path: str, mut hash: std.crypto.Sha256) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    check(st.changed.ns % 1000000000 != 0 && st.inode != 0, "Missing file identity or coarse ctime")?
+    hash.update("${st.dev}:${st.inode}:${st.mode}:${st.len}:${st.changed.ns}:${st.modified.ns};")
+    if st.kind == .Symlink { hash.update(quoted(std.sys.Fs.read_link(path)?)) }
+    st.kind == .Dir
+}
+
+priv fn js_scan(cache: str, modules: str, relative: str, mut hash: std.crypto.Sha256) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless("$modules$relative")?
+    check(listing.invalid.is_empty(), "Invalid module filename")?
+    for child in listing.entries {
+        let key = "$relative/${child.name}"
+        hash.update(quoted(key))
+        if js_stamp("$modules$key", mut hash)? {
+            if relative == "/.pulse" { let _archive = js_stamp("$cache/${child.name}.tgz", mut hash)? }
+            js_scan(cache, modules, key, mut hash)?
+        }
+    }
+}
+
+fn js_receipt(cache: str, modules: str, manifest: str, lock: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let hash = std.crypto.Sha256.new()
+        let (os, cpu) = js_host()
+        hash.update("1:$os:$cpu:${manifest.len()}:")
+        hash.update(manifest)
+        hash.update("${lock.len()}:")
+        hash.update(lock)
+        let root = std.sys.Fs.lstat(modules)?
+        hash.update("${root.dev}:${root.inode}:${root.mode};")
+        js_scan(cache, modules, "", mut hash)?
+        std.enc.hex_str(hash.finish())
+    } catch { _ => "" }
+}
+
 fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError, std.json.Bad } {
     let adding = args[0] == "add"
     let manifest = std.sys.Fs.exists("package.json")?
@@ -171,15 +225,26 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     let modules = std.sys.Fs.exists("node_modules")?
     if modules {
         check(std.sys.Fs.lstat("node_modules")?.kind == .Dir, "Refusing to replace linked node_modules")?
-        if !std.sys.Fs.list("node_modules")?.is_empty() {
+        let listing = std.sys.Fs.list_lossless("node_modules")?
+        if !listing.entries.is_empty() || !listing.invalid.is_empty() {
             check(std.sys.Fs.exists("node_modules/.pulse/managed")? && std.sys.Fs.lstat("node_modules/.pulse")?.kind == .Dir && project_text("node_modules/.pulse/managed")? == "1", "Existing node_modules belongs to another installer. Move it aside first.")?
         }
     }
     check(manifest || adding, "No package.json in this directory")?
     let raw = if manifest { project_text("package.json")? } else { "{}" }
+    let previous = if locked { project_text("pulse-lock.json")? } else { "" }
+    let cache = "$root/js-cache"
+    let project = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.resolve(".")?))
+    let receipt = "$cache/$project.receipt"
+    if !adding && modules && locked && std.sys.Fs.exists(receipt)? {
+        let saved = try { project_text(receipt)? } catch { _ => "" }
+        if saved.len() == 64 && saved == js_receipt(cache, "node_modules", raw, previous) {
+            std.sys.Stdio.write_out("Already installed. Lifecycle scripts disabled.\n")?
+            return
+        }
+    }
     let doc = std.json.Cursor.new(raw)
     let fields = std.json.decode<Map<str, std.json.Value>>(raw)?
-    let previous = if locked { project_text("pulse-lock.json")? } else { "" }
     let old = if locked { std.json.decode<JsLock>(previous)? } else { JsLock { packages: Map.new<str, JsPin>() } }
     check(old.format == 1, "Unsupported pulse-lock.json format")?
     let dev = adding && (args[1] == "-D" || args[1] == "--save-dev")
@@ -211,13 +276,14 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     let stage = ".pulse-$pid-$nonce"
     std.sys.Fs.create_dir_mode(stage, 0o700)?
     defer tidy(stage)
-    let lock = js_install_tree("$root/js-cache", stage, wave, old, mut additions)?
+    let lock = js_install_tree(cache, stage, wave, old, mut additions)?
+    let final_manifest = raw.clone()
     if adding {
         for name in additions.keys_view() { deps.insert(name.clone(), additions.lookup(name) ?? "") }
         fields.insert(field.clone(), std.json.Value.parse(std.json.encode(deps))?)
-        let json = "${std.json.format_pretty(std.json.encode(fields))?}\n"
-        check(json.len() <= 1048576, "Oversized package.json")?
-        std.sys.Fs.write_atomic("$stage/package.json", json)?
+        final_manifest = "${std.json.format_pretty(std.json.encode(fields))?}\n"
+        check(final_manifest.len() <= 1048576, "Oversized package.json")?
+        std.sys.Fs.write_atomic("$stage/package.json", final_manifest)?
     }
     let output = "${std.json.format_pretty(std.json.encode(lock))?}\n"
     check(output.len() <= 1048576, "Oversized pulse-lock.json")?
@@ -225,6 +291,7 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     std.sys.write_text("$stage/node_modules/.pulse/managed", "1")?
     check(std.sys.Fs.exists("package.json")? == manifest && (!manifest || project_text("package.json")? == raw), "package.json changed during installation")?
     check(std.sys.Fs.exists("pulse-lock.json")? == locked && (!locked || project_text("pulse-lock.json")? == previous), "pulse-lock.json changed during installation")?
+    let stamp = js_receipt(cache, "$stage/node_modules", final_manifest, output)
     js_swap("$stage/node_modules", "node_modules", modules)?
     try {
         if output != previous { js_swap("$stage/pulse-lock.json", "pulse-lock.json", locked)? }
@@ -236,5 +303,6 @@ fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, st
     } catch {
         e => { js_swap("node_modules", "$stage/node_modules", modules)?; fail e },
     }
+    if !stamp.is_empty() { try { std.sys.Fs.write_atomic(receipt, stamp)? } catch { _ => {} } }
     std.sys.Stdio.write_out("Installed ${wave.len()} direct dependencies. Lifecycle scripts disabled.\n")?
 }
