@@ -1,0 +1,161 @@
+namespace pack
+
+@derive(std.Json)
+struct ProjectLock {
+    format: u64
+    platform: str
+    packages: Vec<str>
+    bottles: Map<str, Bottle>
+}
+
+fn project_text(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    check(st.kind == .File && st.len <= 1048576, "Expected a regular file under 1 MiB: $path")?
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    while std.sys.Fs.read_some(fd, mut buf)? != 0 { check(buf.len() <= 1048576, "Oversized $path")? }
+    try { buf.to_str()? } catch { _ => fail Problem { message: "Invalid text in $path" } }
+}
+
+// Only the packages array is supported. Formula names never contain quotes, escapes or #.
+fn project_names(raw: str) -> Vec<str> fails { Problem } {
+    let message = "Expected pulse.toml with packages = [\"jq\", \"ripgrep\"]"
+    let text = ""
+    for line in raw.lines() {
+        text.push(line.split("#")[0])
+        text.push("\n")
+    }
+    let fields = text.split("=")
+    check(fields.len() == 2 && fields[0].trim() == "packages", message)?
+    let list = fields[1].trim()
+    check(list.starts_with("[") && list.ends_with("]"), message)?
+    let parts = list[1..list.len() - 1].clone().split(",")
+    let names: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let item = parts[i].trim()
+        if item.is_empty() && i + 1 == parts.len() { break }
+        check(item.len() >= 3 && ((item.starts_with("\"") && item.ends_with("\"")) || (item.starts_with("'") && item.ends_with("'"))), message)?
+        let name = item[1..item.len() - 1]
+        check(formula_name(name) && !names.contains(name) && names.len() < 100, "Invalid or duplicate project formula")?
+        names.push(name.clone())
+    }
+    check(!names.is_empty(), message)?
+    names.sort()
+    names
+}
+
+fn locked_graph(raw: str, names: Vec<str>, tag: str) -> Map<str, Bottle> fails { Problem } {
+    let message = "Invalid or stale pulse.lock. Run pulse lock to refresh."
+    let lock = try { std.json.decode<ProjectLock>(raw)? } catch { _ => fail Problem { message: message.clone() } }
+    check(lock.format == 1 && lock.platform == tag && lock.packages == names && lock.bottles.len() <= 100, message)?
+    for name in lock.bottles.keys_view() {
+        let .Some(b) = lock.bottles.get_view(name) else { fail Problem { message: message.clone() } }
+        check(formula_name(name) && name == b.name && valid(b.version) && b.deps.len() <= 100, message)?
+        validate_source(name, b.sha, b.url)?
+        for dep in b.deps { check(lock.bottles.contains(dep), message)? }
+    }
+    let seen = Set.new<str>()
+    let plan: Vec<str> = []
+    for name in names { closure(lock.bottles, name, mut seen, mut plan)? }
+    check(plan.len() == lock.bottles.len(), message)?
+    lock.bottles
+}
+
+fn project(root: str, stage: str, refresh: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let names = project_names(project_text("pulse.toml")?)?
+    let tag = platform()?
+    let cache = "$root/cache"
+    let work = "$root/download"
+    prepare_download(cache, work)?
+    defer tidy(work)
+    let exists = std.sys.Fs.exists("pulse.lock")?
+    if exists { check(std.sys.Fs.lstat("pulse.lock")?.kind == .File, "Expected a regular pulse.lock")? }
+    let write = refresh || !exists
+    let graph = if write { resolve(cache, work, names, tag, refresh)? } else { locked_graph(project_text("pulse.lock")?, names, tag)? }
+    let items = Map.new<str, str>()
+    let _installed = install_graph(root, names, tag, graph, mut items)?
+    build_environment(root, stage, items)?
+    errdefer tidy(stage)
+    if write {
+        let lock = ProjectLock { format: 1, platform: tag, packages: names, bottles: graph }
+        let buf = std.bytes.Bytes.new()
+        std.json.encode_pretty_into(lock, std.json.PrettyOptions {}, mut buf)
+        buf.push_str("\n")
+        check(buf.len() <= 1048576, "Oversized pulse.lock")?
+        std.sys.Fs.write_atomic("pulse.lock", buf.view_of())?
+    }
+}
+
+fn script_command(raw: str, args: Vec<str>) -> Vec<str> fails { Problem } {
+    let doc = try { std.json.Value.parse(raw)? } catch { _ => fail Problem { message: "Invalid package.json" } }
+    check(doc is .Object { .. }, "Expected an object in package.json")?
+    let .Some(scripts) = doc.get_view("scripts") else { return [] }
+    check(scripts is .Object { .. }, "Expected a scripts object in package.json")?
+    let name = args[1]
+    let .Some(script) = scripts.get_view(name) else { return [] }
+    let body = (script.as_str() ?? "").trim()
+    check(!body.is_empty(), "Invalid package.json script: $name")?
+    let first = if args.len() > 2 && args[2] == "--" { 3u64 } else { 2u64 }
+    // Only the manifest supplies shell syntax. Forward CLI arguments as positional parameters.
+    let command = "export PATH=\"$$PWD/node_modules/.bin:$$PATH\" npm_lifecycle_event=\"$$0\" npm_package_json=\"$$PWD/package.json\" INIT_CWD=\"$$PWD\"\n$body"
+    if first < args.len() { command.push(" \"$$@\"") }
+    let argv: Vec<str> = ["/bin/sh", "-c", command, name.clone()]
+    for i in first..args.len() { argv.push(args[i].clone()) }
+    argv
+}
+
+fn prepare_environment(root: str, stage: str, args: Vec<str>) -> Vec<str> needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if args[0] != "run" || args[1] == "--" {
+        check(args[0] != "run" || args.len() > 2, USAGE)?
+        project(root, stage, args[0] == "lock")?
+        if args[0] == "run" { return args.slice(2, args.len()) }
+        return ["/bin/zsh", "-f"]
+    }
+    let split = 0u64
+    for i in 2u64..args.len() { if args[i] == "--" { split = i; break } }
+    check(split + 1 < args.len(), USAGE)?
+    let end = if split == 0 { 2u64 } else { split }
+    let items = Map.new<str, str>()
+    let names: Vec<str> = []
+    for i in 1u64..end {
+        let arg = args[i]
+        let name = std.path.file_name_in(std.path.host_flavor(), arg) ?? ""
+        check(valid(name) && !name.ends_with(".app") && !items.contains(name) && !names.contains(name), "Invalid or duplicate package: $arg")?
+        if formula_name(arg) { names.push(arg.clone()) }
+        else {
+            check(arg.contains("/"), "Use ./ to run a local executable")?
+            items.insert(name.clone(), import_local(root, arg, name)?)
+        }
+    }
+    if !names.is_empty() { let _installed = install_packages(root, names, false, mut items)? }
+    build_environment(root, stage, items)?
+    errdefer tidy(stage)
+    if split != 0 { return args.slice(split + 1, args.len()) }
+    let argv = args.slice(1, args.len())
+    let bin = "$stage/bin"
+    let commands = std.sys.Fs.list(bin)?
+    let name = std.path.file_name_in(std.path.host_flavor(), args[1]) ?? ""
+    if std.sys.Fs.exists("$bin/$name")? { argv[0] = "$bin/$name" }
+    else {
+        check(commands.len() == 1, "Select a command with pulse run NAME -- CMD")?
+        argv[0] = "$bin/${commands[0].name}"
+    }
+    argv
+}
+
+fn launch(stage: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError } {
+    check(!stage.contains(":") && !args[0].is_empty() && !args[0].starts_with("-") && !args[0].contains("="), "Invalid command or PATH")?
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str("/usr/bin/env")))
+    if !stage.is_empty() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str("PATH=$stage/bin:$path"))) }
+    for word in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
+    let cmd = std.sys.RawCommand { argv, cwd: "" }
+    let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    match std.sys.run_raw_inherit(cmd, opts)? {
+        .Code { code } => code,
+        .Signal { number } => 128u8 + number,
+        .Unknown => 1,
+    }
+}

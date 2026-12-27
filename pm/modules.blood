@@ -1,0 +1,240 @@
+namespace pack
+
+@derive(std.Json)
+struct JsLock {
+    format: u64 = 1
+    packages: Map<str, JsPin>
+}
+
+struct JsRequest {
+    name: str
+    spec: str
+    parent: str
+    optional: bool
+}
+
+fn js_deps(doc: std.json.Cursor, field: str) -> Map<str, str> fails { std.json.Bad } {
+    if doc.get_field(field)? is .Some(deps) { return deps.decode<Map<str, str>>()? }
+    Map.new<str, str>()
+}
+
+fn js_requests(doc: std.json.Cursor, parent: str, mut wave: Vec<JsRequest>) fails { Problem, std.json.Bad } {
+    let deps = js_deps(doc, "dependencies")?
+    if parent.is_empty() {
+        let dev = js_deps(doc, "devDependencies")?
+        for name in dev.keys_view() { if !deps.contains(name) { deps.insert(name.clone(), dev.lookup(name) ?? "") } }
+    }
+    let optional = js_deps(doc, "optionalDependencies")?
+    for name in optional.keys_view() { deps.insert(name.clone(), optional.lookup(name) ?? "") }
+    for name in deps.keys_view() {
+        let spec = deps.lookup(name) ?? ""
+        check(js_name(name) && spec.len() <= 256 && !spec.contains("/") && !spec.contains(":"), "Unsupported registry dependency: $name")?
+        wave.push(JsRequest { name: name.clone(), spec, parent: parent.clone(), optional: optional.contains(name) })
+    }
+}
+
+fn js_platform(values: Vec<str>, host: str) -> bool {
+    if values.contains("!$host") { return false }
+    for value in values { if !value.starts_with("!") { return values.contains(host) || values.contains("any") } }
+    true
+}
+
+fn js_unpack(archive: str, target: str, name: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
+    std.sys.Fs.make_dir_all(target)?
+    let _tar = command("/usr/bin/tar", ["-xzf", archive.clone(), "--strip-components", "1", "--no-same-owner", "--no-same-permissions", "--no-xattrs", "-C", target.clone()])?
+    let _validated = digest(target, name)?
+    check(!std.sys.Fs.exists("$target/node_modules")?, "Unsupported bundled dependencies in $name")?
+    let raw = project_text("$target/package.json")?
+    let doc = std.json.Cursor.new(raw)
+    check(doc.field("name")?.as_str()? == name && doc.field("version")?.as_str()? == version, "Package identity mismatch: $name@$version")?
+}
+
+fn js_link(modules: str, request: JsRequest, id: str, doc: std.json.Cursor) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let name = request.name
+    let parts = name.split("/")
+    let dir = modules.clone()
+    let dest = ".pulse/$id/package"
+    if !request.parent.is_empty() {
+        dir = "$modules/.pulse/${request.parent}/node_modules"
+        dest = "../../$id/package"
+    }
+    std.sys.Fs.make_dir_all("$dir/.bin")?
+    if parts.len() == 2 {
+        std.sys.Fs.make_dir_all("$dir/${parts[0]}")?
+        dest = "../$dest"
+    }
+    std.sys.Fs.symlink(dest, "$dir/$name")?
+    let .Some(bin) = doc.opt_field("bin")? else { return }
+    let commands = Map.new<str, str>()
+    if bin.kind()? == .Str { commands.insert(parts[parts.len() - 1].clone(), bin.as_str()?) }
+    else { commands = bin.decode<Map<str, str>>()? }
+    for cmd in commands.keys_view() {
+        let path = commands.lookup(cmd) ?? ""
+        let base = std.sys.Fs.resolve("$modules/.pulse/$id/package")?
+        let exe = std.sys.Fs.resolve("$base/$path")?
+        check(js_part(cmd) && !path.starts_with("/") && !path.split("/").contains("..") && exe.starts_with("$base/") && std.sys.Fs.stat(exe)?.kind == .File, "Invalid bin for $name")?
+        let _mode = command("/bin/chmod", ["u+x", exe.clone()])?
+        std.sys.Fs.symlink("../$name/$path", "$dir/.bin/$cmd")?
+    }
+}
+
+fn js_install_tree(cache: str, stage: str, requests: Vec<JsRequest>, old: JsLock, mut additions: Map<str, str>) -> JsLock needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let modules = "$stage/node_modules"
+    std.sys.Fs.make_dir_all("$modules/.pulse")?
+    std.sys.Fs.make_dir_all(cache)?
+    let pins = Map.new<str, JsPin>()
+    let resolved = Map.new<str, JsPin>()
+    let installed = Map.new<str, str>()
+    let metadata = Set.new<str>()
+    let wave = requests.clone()
+    let os = if std.os.target() == .MacOs { "darwin" } else { "linux" }
+    let cpu = if std.os.host_arch() == .Some(std.os.CpuArch.Aarch64) { "arm64" } else { "x64" }
+    while !wave.is_empty() {
+        // macOS curl intermittently fails registry transfers with HTTP/2 framing errors.
+        let files: Vec<str> = ["--http1.1", "--compressed", "--max-filesize", "33554432", "-H", "Accept: application/vnd.npm.install-v1+json"]
+        let headers = files.len()
+        for req in wave {
+            let name = req.name
+            let key = "$name@${req.spec}"
+            if !old.packages.contains(key) && !pins.contains(key) && metadata.insert(name.clone()) {
+                queue(mut files, "$stage/${name.replace("/", "+")}.json", "https://registry.npmjs.org/${name.replace("/", "%2f")}")
+            }
+        }
+        check(metadata.len() <= 512 && wave.len() <= 4096, "JavaScript dependency limit exceeded")?
+        if files.len() > headers { fetch(files, false, false)? }
+        files.clear()
+        files.push("--http1.1")
+        let downloads = Set.new<str>()
+        let active: Vec<JsRequest> = []
+        for req in wave {
+            let name = req.name
+            let key = "$name@${req.spec}"
+            let flat = name.replace("/", "+")
+            if !pins.contains(key) {
+                let pin = if old.packages.lookup(key) is .Some(saved) { saved } else { js_release(read("$stage/$flat.json")?, name, req.spec)? }
+                check(js_version(pin.version) && (req.spec == "latest" || satisfies(triple(pin.version), req.spec)) && pin.integrity.starts_with("sha512-") && pin.integrity.len() == 95, "Invalid lock or missing SHA-512 for $key")?
+                pins.insert(key.clone(), move pin)
+            }
+            let .Some(pin) = pins.get_view(key) else { fail Problem { message: "Missing $key" } }
+            if req.parent.is_empty() && additions.contains(name) {
+                additions.insert(name.clone(), pin.version.clone())
+                resolved.insert("$name@${pin.version}", pin.to_owned())
+            } else { resolved.insert(key.clone(), pin.to_owned()) }
+            if !js_platform(pin.os, os) || !js_platform(pin.cpu, cpu) {
+                check(req.optional, "Incompatible package: $name")?
+                continue
+            }
+            let id = "$flat@${pin.version}"
+            if !installed.contains(id) && !std.sys.Fs.exists("$cache/$id.tgz")? && downloads.insert(id.clone()) {
+                let parts = name.split("/")
+                let leaf = parts[parts.len() - 1]
+                queue(mut files, "$stage/$id.tgz", "https://registry.npmjs.org/$name/-/$leaf-${pin.version}.tgz")
+            }
+            active.push(req.clone())
+        }
+        check(pins.len() <= 1024, "JavaScript dependency limit exceeded")?
+        if downloads.len() > 0 { fetch(files, false, false)? }
+        wave.clear()
+        for req in active {
+            let name = req.name
+            let .Some(pin) = pins.get_view("$name@${req.spec}") else { fail Problem { message: "Missing $name" } }
+            let id = "${name.replace("/", "+")}@${pin.version}"
+            let target = "$modules/.pulse/$id/package"
+            let fresh = !installed.contains(id)
+            if fresh {
+                let cached = "$cache/$id.tgz"
+                let archive = if downloads.contains(id) { "$stage/$id.tgz" } else { cached.clone() }
+                check(js_integrity(archive)? == pin.integrity, "Integrity mismatch for $id")?
+                js_unpack(archive, target, name, pin.version)?
+                if downloads.contains(id) { let _bytes = std.sys.Fs.copy_file_with(archive, cached, std.sys.CopyOptions {})? }
+                installed.insert(id.clone(), pin.integrity.clone())
+            }
+            check(installed.lookup(id) == .Some(pin.integrity.clone()), "Conflicting checksums for $name")?
+            let raw = project_text("$target/package.json")?
+            let doc = std.json.Cursor.new(raw)
+            if fresh { js_requests(doc, id, mut wave)? }
+            js_link(modules, req, id, doc)?
+        }
+    }
+    JsLock { packages: resolved }
+}
+
+priv fn js_swap(source: str, target: str, existed: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if existed { std.sys.Fs.exchange(source, target)? }
+    else { std.sys.Fs.rename(source, target)? }
+}
+
+fn js_project(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let adding = args[0] == "add"
+    let manifest = std.sys.Fs.exists("package.json")?
+    let locked = std.sys.Fs.exists("pulse-lock.json")?
+    let modules = std.sys.Fs.exists("node_modules")?
+    if modules {
+        check(std.sys.Fs.lstat("node_modules")?.kind == .Dir, "Refusing to replace linked node_modules")?
+        if !std.sys.Fs.list("node_modules")?.is_empty() {
+            check(std.sys.Fs.exists("node_modules/.pulse/managed")? && std.sys.Fs.lstat("node_modules/.pulse")?.kind == .Dir && project_text("node_modules/.pulse/managed")? == "1", "Existing node_modules belongs to another installer. Move it aside first.")?
+        }
+    }
+    check(manifest || adding, "No package.json in this directory")?
+    let raw = if manifest { project_text("package.json")? } else { "{}" }
+    let doc = std.json.Cursor.new(raw)
+    let fields = std.json.decode<Map<str, std.json.Value>>(raw)?
+    let previous = if locked { project_text("pulse-lock.json")? } else { "" }
+    let old = if locked { std.json.decode<JsLock>(previous)? } else { JsLock { packages: Map.new<str, JsPin>() } }
+    check(old.format == 1, "Unsupported pulse-lock.json format")?
+    let dev = adding && (args[1] == "-D" || args[1] == "--save-dev")
+    let field = if dev { "devDependencies" } else { "dependencies" }
+    let deps = js_deps(doc, field)?
+    let additions = Map.new<str, str>()
+    if adding {
+        let other = js_deps(doc, if dev { "dependencies" } else { "devDependencies" })?
+        let optional = js_deps(doc, "optionalDependencies")?
+        let first = if dev { 2u64 } else { 1u64 }
+        check(first < args.len(), USAGE)?
+        for i in first..args.len() {
+            let arg = args[i]
+            check(!arg.is_empty() && std.bytes.is_ascii(arg), "Invalid package name")?
+            let at = arg.find_from("@", 1) ?? arg.len()
+            let name = arg[0..at].clone()
+            let spec = if at == arg.len() { "latest" } else { arg[at + 1..arg.len()].clone() }
+            check(js_name(name) && !spec.is_empty() && !additions.contains(name), "Invalid or duplicate package: $arg")?
+            check(!other.contains(name) && !optional.contains(name), "$name already belongs to a different dependency group")?
+            additions.insert(name.clone(), spec.clone())
+            deps.insert(name.clone(), spec.clone())
+        }
+        fields.insert(field.clone(), std.json.Value.parse(std.json.encode(deps))?)
+    }
+    let input = std.json.encode(fields)
+    let wave: Vec<JsRequest> = []
+    js_requests(std.json.Cursor.new(input), "", mut wave)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("js")
+    let stage = ".pulse-$pid-$nonce"
+    std.sys.Fs.create_dir_mode(stage, 0o700)?
+    defer tidy(stage)
+    let lock = js_install_tree("$root/js-cache", stage, wave, old, mut additions)?
+    if adding {
+        for name in additions.keys_view() { deps.insert(name.clone(), additions.lookup(name) ?? "") }
+        fields.insert(field.clone(), std.json.Value.parse(std.json.encode(deps))?)
+        let json = "${std.json.format_pretty(std.json.encode(fields))?}\n"
+        check(json.len() <= 1048576, "Oversized package.json")?
+        std.sys.Fs.write_atomic("$stage/package.json", json)?
+    }
+    let output = "${std.json.format_pretty(std.json.encode(lock))?}\n"
+    check(output.len() <= 1048576, "Oversized pulse-lock.json")?
+    if output != previous { std.sys.Fs.write_atomic("$stage/pulse-lock.json", output)? }
+    std.sys.write_text("$stage/node_modules/.pulse/managed", "1")?
+    check(std.sys.Fs.exists("package.json")? == manifest && (!manifest || project_text("package.json")? == raw), "package.json changed during installation")?
+    check(std.sys.Fs.exists("pulse-lock.json")? == locked && (!locked || project_text("pulse-lock.json")? == previous), "pulse-lock.json changed during installation")?
+    js_swap("$stage/node_modules", "node_modules", modules)?
+    try {
+        if output != previous { js_swap("$stage/pulse-lock.json", "pulse-lock.json", locked)? }
+        if adding {
+            try { js_swap("$stage/package.json", "package.json", manifest)? } catch {
+                e => { if output != previous { js_swap("pulse-lock.json", "$stage/pulse-lock.json", locked)? }; fail e },
+            }
+        }
+    } catch {
+        e => { js_swap("node_modules", "$stage/node_modules", modules)?; fail e },
+    }
+    std.sys.Stdio.write_out("Installed ${wave.len()} direct dependencies. Lifecycle scripts disabled.\n")?
+}

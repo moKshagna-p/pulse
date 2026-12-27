@@ -1,0 +1,179 @@
+namespace pack
+
+@derive(std.Json)
+struct Bottle {
+    name: str
+    version: str
+    url: str
+    sha: str
+    deps: Vec<str>
+    relocate: bool
+    fixed: bool = false
+}
+
+fn formula_name(name: str) -> bool {
+    if !valid(name) || name.starts_with("-") || name.starts_with(".") || name.ends_with(".app") || name.contains("..") { return false }
+    for c in name.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '+' || c == '.' || c == '@' { continue }
+        return false
+    }
+    true
+}
+
+fn mac_version() -> u64 needs { std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    check(std.os.target() == .MacOs && std.os.host_arch() == .Some(std.os.CpuArch.Aarch64), "Bottles require Apple Silicon macOS")?
+    let version = command("/usr/bin/sw_vers", ["-productVersion"])?
+    let major = version.split(".")
+    std.num.parse_u64(major[0]) ?? 0
+}
+
+fn platform() -> str needs { std.sys.Env, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let version = mac_version()?
+    match version {
+        27 => "arm64_golden_gate",
+        26 => "arm64_tahoe",
+        15 => "arm64_sequoia",
+        14 => "arm64_sonoma",
+        _ => fail Problem { message: "Unsupported macOS version: $version" },
+    }
+}
+
+fn check_sha(sha: str) fails { Problem } {
+    check(sha.len() == 64, "Expected a SHA-256 checksum")?
+    for c in sha.chars() { check((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'), "Invalid SHA-256 checksum")? }
+}
+
+fn validate_source(name: str, sha: str, url: str) fails { Problem } {
+    check(url == "https://ghcr.io/v2/homebrew/core/${name.replace("@", "/")}/blobs/sha256:$sha", "Unexpected registry URL for $name")?
+    check_sha(sha)?
+}
+
+fn parse_bottle(raw: str, name: str, tag: str) -> Bottle fails { Problem, std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    check(doc.field("name")?.as_str()? == name && !doc.field("disabled")?.as_bool()?, "Unavailable formula: $name")?
+    check(!doc.field("post_install_defined")?.as_bool()?, "$name requires a Homebrew post-install step")?
+    let version = doc.field("versions")?.field("stable")?.as_str()?
+    let files = doc.field("bottle")?.field("stable")?.field("files")?
+    let selected = files.get_field(tag)?
+    if selected.is_none() { selected = files.get_field("all")? }
+    let .Some(file) = selected else { fail Problem { message: "No $tag bottle for $name" } }
+    let cellar = file.field("cellar")?.as_str()?
+    let fixed = cellar == "/opt/homebrew/Cellar"
+    check(fixed || cellar == ":any" || cellar == ":any_skip_relocation", "Unsupported cellar for $name")?
+    let sha = file.field("sha256")?.as_str()?
+    let url = file.field("url")?.as_str()?
+    validate_source(name, sha, url)?
+    let deps = doc.field("dependencies")?.decode<Vec<str>>()?
+    if doc.field("variations")?.get_field(tag)? is .Some(variant) {
+        if variant.get_field("dependencies")? is .Some(list) { deps = list.decode<Vec<str>>()? }
+    }
+    Bottle { name: name.clone(), version, url, sha, deps, fixed, relocate: fixed || cellar == ":any" }
+}
+
+fn unpack(work: str, tree: str, bottle: Bottle) needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let archive = "$work/archive"
+    check(content(archive)? == bottle.sha, "Checksum mismatch for ${bottle.name}")?
+    let temp = "$work/unpack"
+    std.sys.Fs.create_dir_mode(temp, 0o700)?
+    defer tidy(temp)
+    // bsdtar's default extraction guards reject traversal and symlink parents.
+    let _extract = command("/usr/bin/tar", ["-xzf", archive.clone(), "--no-same-owner", "-C", temp.clone()])?
+    let parent = "$temp/${bottle.name}"
+    check(std.sys.Fs.stat(parent)?.kind == .Dir, "Invalid bottle root")?
+    let entries = std.sys.Fs.list(parent)?
+    check(entries.len() == 1 && entries[0].kind == .Dir, "Invalid bottle version directory")?
+    let src = "$parent/${entries[0].name}"
+    let _validated = digest(src, bottle.name)?
+    std.sys.Fs.rename(src, "$tree/${bottle.name}")?
+}
+
+fn library_path(old: str) -> str fails { Problem } {
+    let parts = old.split("/")
+    check(parts.len() >= 4 && valid(parts[1]) && valid(parts[2]), "Invalid library path: $old")?
+    check(parts[0] == "@@HOMEBREW_CELLAR@@" || (parts[0] == "@@HOMEBREW_PREFIX@@" && parts[1] == "opt"), "Unsupported library path: $old")?
+    let name = if parts[0] == "@@HOMEBREW_CELLAR@@" { parts[1].clone() } else { parts[2].clone() }
+    let tail = ""
+    for i in 3u64..parts.len() {
+        check(valid(parts[i]), "Invalid library path: $old")?
+        tail.push("/${parts[i]}")
+    }
+    "$name$tail"
+}
+
+fn relocate(tree: str, path: str, up: str, fixed: bool) needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let libs = command("/usr/bin/otool", ["-L", path.clone()])?
+    let args: Vec<str> = []
+    let first = true
+    for line in libs.lines() {
+        let old = line.trim().split(" (compatibility version")[0]
+        if old.starts_with("/opt/homebrew/") || old.starts_with("/usr/local/Cellar/") {
+            check(fixed && old.starts_with("/opt/homebrew/") && std.sys.Fs.exists(old)?, "Missing or unsupported Homebrew library: $old")?
+            first = false
+            continue
+        }
+        if !old.starts_with("@@HOMEBREW_") { continue }
+        let rel = library_path(old)?
+        check(std.sys.Fs.exists("$tree/$rel")?, "Missing library: $rel")?
+        if first && path.ends_with(".dylib") && path == "$tree/$rel" {
+            args.push("-id")
+        } else {
+            args.push("-change")
+            args.push(old.clone())
+        }
+        first = false
+        args.push("@loader_path/$up$rel")
+    }
+    if args.is_empty() { return }
+    args.push(path.clone())
+    let _mode = command("/bin/chmod", ["u+w", path.clone()])?
+    let _patch = command("/usr/bin/install_name_tool", args)?
+    let _sign = command("/usr/bin/codesign", ["--force", "--sign", "-", path.clone()])?
+}
+
+fn relocate_text(path: str, executable: bool) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let raw = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => return, _ => ? }
+    if !raw.contains("@@HOMEBREW_") || (executable && !raw.starts_with("#!")) { return }
+    let text = raw.replace("@@HOMEBREW_CELLAR@@", "/opt/homebrew/Cellar").replace("@@HOMEBREW_PREFIX@@", "/opt/homebrew")
+    check(!text.contains("@@HOMEBREW_"), "Unsupported Homebrew placeholder in $path")?
+    std.sys.Fs.write_atomic(path, text)?
+    if executable { let _mode = command("/bin/chmod", ["755", path.clone()])? }
+}
+
+fn relocate_dir(tree: str, dir: str, up: str, fixed: bool) needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind == .Dir { relocate_dir(tree, path, "$up../", fixed)? }
+        else if entry.kind == .File {
+            let st = std.sys.Fs.stat(path)?
+            let executable = (st.mode & 0o111) != 0
+            if fixed && st.len <= 4194304 && (executable || path.ends_with(".pc")) { relocate_text(path, executable)? }
+            if executable || path.ends_with(".dylib") || path.ends_with(".so") { relocate(tree, path, up, fixed)? }
+        }
+    }
+}
+
+
+// Framework Python looks for lib-dynload relative to argv[0] when launched via a profile symlink.
+fn python_launchers(dir: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let exe = "python$version"
+    let framework = "Frameworks/Python.framework/Versions/$version"
+    check(std.sys.Fs.lstat("$dir/$framework/bin/$exe")?.kind == .File, "Missing Python framework interpreter")?
+    let site = "$dir/$framework/lib/$exe/sitecustomize.py"
+    // Homebrew's startup hook adds external site-packages and rewrites the interpreter prefix.
+    if std.sys.Fs.exists(site)? && read(site)?.contains("@@HOMEBREW_PREFIX@@") { std.sys.Fs.remove(site)? }
+    std.sys.Fs.rename("$dir/bin", "$dir/.pulse-bin")?
+    std.sys.Fs.make_dir_all("$dir/bin")?
+    for entry in std.sys.Fs.list("$dir/.pulse-bin")? {
+        let name = entry.name
+        check(formula_name(name), "Invalid Python command")?
+        let script = ""
+        if name != exe {
+            let path = std.sys.Fs.resolve("$dir/.pulse-bin/$name")?
+            let header = read(path)?.split("\n")[0]
+            check(header.starts_with("#!") && header.ends_with("/$exe"), "Unsupported Python helper: $name")?
+            script = " \"$$base/.pulse-bin/$name\""
+        }
+        std.sys.write_text("$dir/bin/$name", "#!/bin/sh\nself=$$(/bin/realpath \"$$0\") || exit 1\nbase=$$(/usr/bin/dirname \"$$self\")/..\nexec \"$$base/$framework/bin/$exe\"$script \"$$@\"\n")?
+        let _mode = command("/bin/chmod", ["755", "$dir/bin/$name"])?
+    }
+}

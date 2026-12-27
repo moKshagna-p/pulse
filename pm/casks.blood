@@ -1,0 +1,99 @@
+namespace pack
+
+struct Cask { url: str, sha: str, app: str }
+
+fn parse_cask(raw: str, token: str, mac: u64) -> Cask fails { Problem, std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    check(doc.field("token")?.as_str()? == token && !doc.field("disabled")?.as_bool()?, "Unavailable cask: $token")?
+    let variants = doc.field("variations")?
+    check(variants.next_field()? is .None, "Platform-specific casks are unsupported")?
+    let url = doc.field("url")?.as_str()?
+    let sha = doc.field("sha256")?.as_str()?
+    check(url.starts_with("https://") && (url.ends_with(".zip") || url.ends_with(".dmg")), "Expected a checksum-pinned HTTPS ZIP or DMG for $token")?
+    check_sha(sha)?
+    let deps = doc.field("depends_on")?
+    while deps.next_field()? is .Some(dep) {
+        check(dep.key_eq("macos"), "Unsupported cask dependency")?
+        let rules = dep.value
+        while rules.next_field()? is .Some(rule) {
+            check(rule.key_eq(">="), "Unsupported macOS constraint")?
+            let versions = rule.value.decode<Vec<str>>()?
+            check(versions.len() == 1 && mac >= (std.num.parse_u64(versions[0]) ?? std.u64.MAX), "Incompatible macOS version")?
+        }
+    }
+    let app = ""
+    let artifacts = doc.field("artifacts")?
+    while artifacts.next_elem()? is .Some(artifact) {
+        let fields = artifact
+        while fields.next_field()? is .Some(field) {
+            if field.key_eq("zap") || field.key_eq("uninstall") || field.key_eq("target") { continue }
+            check(field.key_eq("app") && app.is_empty(), "Only single-app casks without installer scripts are supported")?
+            let names = field.value.decode<Vec<str>>()?
+            check(names.len() == 1 && valid(names[0]) && names[0].ends_with(".app"), "Expected a top-level app bundle")?
+            app = names[0].clone()
+        }
+    }
+    check(!app.is_empty(), "No app in $token")?
+    Cask { url, sha, app }
+}
+
+fn install_apps(root: str, cache: str, work: str, names: Vec<str>, mut items: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    metadata(cache, work, "cask", names, false)?
+    let mac = mac_version()?
+    let files: Vec<str> = []
+    let pending = Map.new<str, Cask>()
+    for token in names {
+        let raw = read("$cache/cask-$token.json")?
+        let cask = try { parse_cask(raw, token, mac)? } catch {
+            std.json.Bad { .. } => fail Problem { message: "Unsupported cask metadata: $token" }, _ => ?,
+        }
+        let old = items.lookup("cask:$token") ?? ""
+        let receipt = "$root/store/$old/.cask"
+        if !old.is_empty() && std.sys.Fs.exists(receipt)? && read(receipt)? == "${cask.sha} ${cask.app}" { continue }
+        std.sys.Stdio.write_err_bytes("Fetching ${cask.app}…\n")?
+        queue(mut files, "$work/$token.archive", cask.url)
+        pending.insert(token.clone(), move cask)
+    }
+    fetch(files, false, false)?
+    let changed = false
+    for token in pending.keys_view() {
+        let .Some(cask) = pending.get_view(token) else { fail Problem { message: "Missing cask: $token" } }
+        let name = "cask:$token"
+        let key = install_cask(root, work, name, "$work/$token.archive", cask)?
+        if (items.lookup(name) ?? "") != key { items.insert(name.clone(), key.clone()); changed = true }
+    }
+    changed
+}
+
+fn copy_dmg(root: str, archive: str, app: str, tree: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    // Keep the read-only mount outside the download tree even if detach fails.
+    let mount = "$root/mount"
+    let _attach = command("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.clone(), archive.clone()])?
+    try {
+        check(std.sys.Fs.lstat("$mount/$app")?.kind == .Dir, "Missing DMG app bundle")?
+        let _copy = command("/bin/cp", ["-RP", "$mount/$app", tree.clone()])?
+    } catch {
+        e => { let _detach = command("/usr/bin/hdiutil", ["detach", mount.clone()])?; fail e },
+    }
+    let _detach = command("/usr/bin/hdiutil", ["detach", mount.clone()])?
+}
+
+fn install_cask(root: str, work: str, name: str, archive: str, cask: Cask) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let tree = "$work/package/$name"
+    std.sys.Fs.make_dir_all(tree)?
+    check(content(archive)? == cask.sha, "Checksum mismatch for $name")?
+    if cask.url.ends_with(".dmg") { copy_dmg(root, archive, cask.app, tree)? }
+    else { let _extract = command("/usr/bin/tar", ["-xf", archive.clone(), "--no-same-owner", "-C", tree.clone(), "--", cask.app.clone()])? }
+    let app = "$tree/${cask.app}"
+    check(std.sys.Fs.stat(app)?.kind == .Dir, "Missing app bundle")?
+    let key = digest(tree, name)?
+    let _sign = command("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=anchor apple generic", app.clone()])?
+    let dest = "$root/store/$key"
+    if !std.sys.Fs.exists(dest)? {
+        let _quarantine = command("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Pulse;", app.clone()])?
+        let _mode = command("/bin/chmod", ["-R", "a-w", tree.clone()])?
+        std.sys.Fs.rename("$work/package", dest)?
+    } else { tidy("$work/package") }
+    std.sys.Fs.write_atomic("$dest/.cask", "${cask.sha} ${cask.app}")?
+    key
+}

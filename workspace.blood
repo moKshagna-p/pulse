@@ -13,6 +13,7 @@ Workspace {
         "examples/fzf",
         "examples/git",
         "examples/files",
-        "examples/images"
+        "examples/images",
+        "pm"
     ]
 }

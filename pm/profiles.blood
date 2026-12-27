@@ -1,0 +1,154 @@
+namespace pack
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    try { std.sys.Fs.read_text(path)? } catch { std.Malformed {} => fail Problem { message: "Invalid text in $path" }, _ => ? }
+}
+
+fn packages(gen: str) -> Map<str, str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let raw = read("$gen/packages.json")?
+    let items = try { std.json.decode<Map<str, str>>(raw)? } catch { _ => fail Problem { message: "Invalid generation manifest" } }
+    for name in items.keys_view() {
+        let key = items.lookup(name) ?? ""
+        check(valid(name) && key.len() == 64, "Invalid package entry")?
+        for c in key.chars() { check((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'), "Invalid digest")? }
+    }
+    items
+}
+
+fn links(root: str, items: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let result = Map.new<str, str>()
+    for name in items.keys_view() {
+        let key = items.lookup(name) ?? ""
+        let target = "$root/store/$key/$name"
+        if name.ends_with(".app") || (name.starts_with("cask:") && std.sys.Fs.stat(target)?.kind == .Dir) {
+            let app = name.clone()
+            let path = target.clone()
+            if !name.ends_with(".app") {
+                let entries = std.sys.Fs.list(target)?
+                check(entries.len() == 1 && entries[0].kind == .Dir && entries[0].name.ends_with(".app"), "Invalid cask: $name")?
+                app = entries[0].name.clone()
+                path = "$target/$app"
+            }
+            check(!result.contains("Applications/$app"), "Application conflict: $app")?
+            result.insert("Applications/$app", path.clone())
+            continue
+        }
+        if std.sys.Fs.stat(target)?.kind == .File {
+            check(!result.contains("bin/$name"), "Command conflict: $name")?
+            result.insert("bin/$name", target.clone())
+            continue
+        }
+        let dir = "$target/$name/bin"
+        let library = std.sys.Fs.exists("$target/$name/lib")? || std.sys.Fs.exists("$target/$name/include")? || std.sys.Fs.exists("$target/$name/share")?
+        if library && !std.sys.Fs.exists(dir)? { continue }
+        check(std.sys.Fs.exists(dir)? && std.sys.Fs.stat(dir)?.kind == .Dir, "$name has no bin directory")?
+        let before = result.len()
+        for entry in std.sys.Fs.list(dir)? {
+            let path = "$dir/${entry.name}"
+            let st = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+            if st.kind != .File || (st.mode & 0o111) == 0 { continue }
+            let link = "bin/${entry.name}"
+            check(valid(entry.name) && !result.contains(link), "Command conflict: ${entry.name}")?
+            result.insert(link.clone(), path.clone())
+        }
+        check(library || result.len() > before, "$name has no executable commands")?
+    }
+    result
+}
+
+fn verify(root: str, gen: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let items = packages(gen)?
+    let count = 0u64
+    for dir in ["bin", "Applications"] {
+        check(std.sys.Fs.stat("$gen/$dir")?.kind == .Dir, "Package directory changed")?
+        let listing = std.sys.Fs.list_lossless("$gen/$dir")?
+        check(listing.invalid.is_empty(), "Invalid package link")?
+        count += listing.entries.len()
+    }
+    let expected = links(root, items)?
+    check(count == expected.len(), "Package links changed")?
+    for link in expected.keys_view() {
+        check(std.sys.Fs.read_link("$gen/$link")? == (expected.lookup(link) ?? ""), "Package links changed")?
+    }
+    for name in items.keys_view() {
+        let key = items.lookup(name) ?? ""
+        let target = "$root/store/$key/$name"
+        check(digest(target, name)? == key, "Corrupt store entry for $name")?
+        if formula_name(name) && std.sys.Fs.stat(target)?.kind == .Dir && std.sys.Fs.exists("$target/.pulse-source")? {
+            let sha = read("$target/.pulse-source")?
+            check_sha(sha)?
+            check(std.sys.Fs.read_link("$root/sources/$sha/$name")? == "$target/$name", "Source prefix changed for $name")?
+        }
+    }
+}
+
+fn switch_link(root: str, link: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending = "$root/next"
+    if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
+    std.sys.Fs.symlink(target, pending)?
+    std.sys.Fs.rename(pending, link)?
+}
+
+fn generations(profile: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let numbers: Vec<u64> = []
+    for entry in std.sys.Fs.list(profile)? {
+        let n = std.num.parse_u64(entry.name) ?? 0
+        if entry.kind == .Dir && n > 0 && "$n" == entry.name { numbers.push(n) }
+    }
+    numbers.sort()
+    numbers
+}
+
+fn current(profile: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let target = std.sys.Fs.read_link("$profile/current")?
+    let name = std.path.file_name_in(std.path.host_flavor(), target) ?? ""
+    let n = std.num.parse_u64(name) ?? 0
+    check(n > 0 && target == "$profile/$n", "Invalid generation link")?
+    name
+}
+
+fn build_environment(root: str, stage: str, items: Map<str, str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(stage, 0o700)?
+    errdefer tidy(stage)
+    for dir in ["bin", "Applications"] { std.sys.Fs.create_dir_mode("$stage/$dir", 0o700)? }
+    let expected = links(root, items)?
+    for link in expected.keys_view() {
+        std.sys.Fs.symlink(expected.lookup(link) ?? "", "$stage/$link")?
+    }
+    std.sys.write_text("$stage/packages.json", std.json.encode(items))?
+    verify(root, stage)?
+}
+
+fn publish(root: str, profile: str, items: Map<str, str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(profile)?
+    let numbers = generations(profile)?
+    let last = if numbers.is_empty() { 0u64 } else { numbers[numbers.len() - 1] }
+    check(last < std.u64.MAX, "Generation limit reached")?
+    let dest = "$profile/${last + 1}"
+    let stage = "$root/generation"
+    tidy(stage)
+    build_environment(root, stage, items)?
+    errdefer tidy(stage)
+    if std.sys.Fs.exists("$profile/current")? { std.sys.write_text("$stage/parent", current(profile)?)? }
+    std.sys.Fs.rename(stage, dest)?
+    switch_link(root, "$profile/current", dest)?
+}
+
+fn activate(root: str, name: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    check(valid(name), "Invalid profile name")?
+    let profile = "$root/profiles/$name"
+    if !std.sys.Fs.exists("$profile/current")? { publish(root, profile, Map.new<str, str>())? }
+    verify(root, "$profile/${current(profile)?}")?
+    switch_link(root, "$root/active", "$profile/current")?
+}
+
+fn describe(items: Map<str, str>) -> str {
+    if items.len() == 0 { return "(empty)" }
+    let rows: Vec<str> = []
+    for name in items.keys_view() {
+        let key = items.lookup(name) ?? ""
+        rows.push("$name ${key[0..10]}")
+    }
+    rows.sort()
+    std.text.join(rows, ", ")
+}

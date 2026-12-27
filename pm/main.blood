@@ -1,0 +1,209 @@
+namespace pack
+
+const USAGE: str = "Pulse · packages\n  install            install package.json dependencies using pulse-lock.json\n  add [-D] NAME[@VERSION]...  install and save JavaScript dependencies\n  install NAME...    install or reuse verified formulae\n  install --cask NAME  install a signed ZIP or DMG app\n  install --source NAME  run pinned upstream configure/make as your user\n  upgrade [--cask] NAME...  check for newer releases (5-minute metadata cache)\n  prefix NAME        print a formula directory\n  install ./FILE...  import local executables and .app bundles\n  remove NAME...     remove from current profile\n  list               show active packages\n  profiles           list profiles\n  use NAME           switch or create profile\n  run NAME [ARGS...]  run a package.json script, otherwise a formula or ./executable\n  run --formula NAME [ARGS...]  skip project scripts\n  run NAME... -- CMD [ARGS...]  combine formulae temporarily\n  run -- CMD [ARGS...]  run in the current directory’s project\n  shell              enter project subshell (exit to leave)\n  lock               refresh pulse.lock from pulse.toml\n                     packages = [\"jq\", \"ripgrep\"]\n  history [--plain]  browse changes on a TTY, list when piped\n  browse             preview and restore in Pulse\n  rollback [NUMBER]  restore previous or selected generation\n  verify             check hashes and links\n  setup              link CLI and Applications directory\n"
+
+fn setup(home: str, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let paths = ["$home/.local/bin/pulse", "$home/Applications/Pulse"]
+    let targets = [std.sys.Fs.resolve(std.sys.Process.self_path()?)?, "$root/active/Applications"]
+    for i in 0u64..2 {
+        if std.sys.Fs.exists(paths[i])? {
+            check((std.sys.Fs.read_link(paths[i]) ?? "") == targets[i], "Already exists: ${paths[i]}")?
+        }
+    }
+    std.sys.Fs.make_dir_all("$home/.local/bin")?
+    std.sys.Fs.make_dir_all("$home/Applications")?
+    for i in 0u64..2 {
+        if !std.sys.Fs.exists(paths[i])? { std.sys.Fs.symlink(targets[i], paths[i])? }
+    }
+    std.sys.Stdio.write_out("Add to your shell configuration:\nexport PATH=\"$$HOME/.local/bin:$$HOME/.local/share/pulse-pm/active/bin:$$PATH\"\n")?
+}
+
+fn dispatch(home: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { Problem, std.sys.IoError } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" { std.sys.Stdio.write_out(USAGE)?; return 0 }
+    let cmd = args[0]
+    let cask = args.len() > 1 && args[1] == "--cask"
+    let first = if cask { 2u64 } else { 1u64 }
+    let ok = match cmd {
+        "install" => if args.len() > 1 && args[1] == "--source" { args.len() == 3 } else { args.len() == 1 || args.len() > first },
+        "add" => args.len() > 1,
+        "upgrade" | "remove" => args.len() > first && args[1] != "--source",
+        "rollback" => args.len() <= 2,
+        "use" | "prefix" => args.len() == 2,
+        "run" => args.len() >= 2,
+        "history" => args.len() == 1 || (args.len() == 2 && args[1] == "--plain"),
+        "list" | "profiles" | "shell" | "lock" | "browse" | "verify" | "setup" => args.len() == 1,
+        _ => false,
+    }
+    check(ok, USAGE)?
+    check(home.starts_with("/"), "HOME must be absolute")?
+    let script: Vec<str> = []
+    if cmd == "run" {
+        let name = args[1]
+        if name == "--formula" {
+            check(args.len() >= 3 && formula_name(args[2]), "Expected a formula name after --formula")?
+        } else if valid(name) && !name.starts_with("-") && std.sys.Fs.exists("package.json")? {
+            script = script_command(project_text("package.json")?, args)?
+            if !script.is_empty() && !std.sys.Fs.exists("pulse.toml")? { return launch("", script)? }
+        }
+    }
+    let root = "$home/.local/share/pulse-pm"
+    std.sys.Fs.make_dir_all("$home/.local/share")?
+    try { std.sys.Fs.create_dir_mode(root, 0o700)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => check(std.sys.Fs.stat(root)?.kind == .Dir, "Invalid store root")?,
+        _ => ?,
+    }
+    let lock = std.sys.Fs.open("$root/lock", .Append)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    if cmd == "add" || (cmd == "install" && args.len() == 1) {
+        try { js_project(root, args)? } catch {
+            std.json.Bad { .. } => fail Problem { message: "Invalid JavaScript manifest, lockfile or registry metadata" }, _ => ?,
+        }
+        return 0
+    }
+    std.sys.Fs.make_dir_all("$root/store")?
+    if cmd == "run" || cmd == "shell" || cmd == "lock" {
+        let (pid, nonce) = std.sys.Fs.temp_seed("env")
+        let stage = "$root/env-$pid-$nonce"
+        let argv = if !script.is_empty() {
+            project(root, stage, false)?
+            script
+        } else if cmd == "run" && args[1] == "--formula" {
+            let request = args.slice(1, args.len())
+            request[0] = "run"
+            prepare_environment(root, stage, request)?
+        } else { prepare_environment(root, stage, args)? }
+        defer tidy(stage)
+        std.sys.Fs.lock(lock, .Unlock)?
+        if cmd == "lock" { return 0 }
+        return launch(stage, argv)?
+    }
+    profile_command(home, root, args, first, cask)?
+    0
+}
+
+fn profile_command(home: str, root: str, args: Vec<str>, first: u64, cask: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { Problem, std.sys.IoError } {
+    let cmd = args[0]
+    std.sys.Fs.make_dir_all("$root/profiles")?
+    if !std.sys.Fs.exists("$root/active")? { activate(root, "default")? }
+    if cmd == "use" { activate(root, args[1])? }
+    if cmd == "setup" { setup(home, root)?; return }
+    let active = std.sys.Fs.read_link("$root/active")?
+    let parts = active.split("/")
+    check(parts.len() >= 2, "Invalid active profile")?
+    let name = parts[parts.len() - 2]
+    let profile = "$root/profiles/$name"
+    check(valid(name) && active == "$profile/current", "Invalid active profile")?
+    if cmd == "profiles" {
+        for p in std.sys.Fs.list("$root/profiles")? {
+            if p.kind == .Dir && std.sys.Fs.exists("$root/profiles/${p.name}/current")? {
+                let mark = if p.name == name { "*" } else { " " }
+                std.sys.Stdio.write_out("$mark ${p.name}\n")?
+            }
+        }
+        return
+    }
+    let id = current(profile)?
+    let gen = "$profile/$id"
+    let items = packages(gen)?
+    if cmd == "prefix" {
+        let leaf = args[1]
+        let key = items.lookup(leaf) ?? ""
+        let dir = "$root/store/$key/$leaf/$leaf"
+        check(formula_name(leaf) && !key.is_empty() && std.sys.Fs.exists(dir)?, "Formula not installed: $leaf")?
+        std.sys.Stdio.write_out("$dir\n")?
+        return
+    }
+    if cmd == "install" && args[1] == "--source" {
+        let leaf = args[2]
+        if items.lookup(leaf) is .Some(old) {
+            check(std.sys.Fs.stat("$root/store/$old/$leaf")?.kind == .Dir, "$leaf is a local file. Remove it before building from source.")?
+        }
+        let key = install_source(root, leaf)?
+        if (items.lookup(leaf) ?? "") == key { verify(root, gen)? }
+        else { items.insert(leaf.clone(), key.clone()); publish(root, profile, items)? }
+    } else if cmd == "install" || cmd == "upgrade" || cmd == "remove" {
+        let seen = Set.new<str>()
+        let changed = false
+        let requests: Vec<str> = []
+        for i in first..args.len() {
+            let arg = args[i]
+            if cask { check(formula_name(arg), "Invalid cask: $arg")? }
+            if cmd != "remove" {
+                let path = if arg.starts_with("~/") { "$home/${arg[2..arg.len()]}" } else { arg.clone() }
+                let leaf = if cask { "cask:$arg" } else { std.path.file_name_in(std.path.host_flavor(), path) ?? "" }
+                check(valid(leaf) && seen.insert(leaf.clone()), "Invalid or duplicate package: $arg")?
+                let old = items.lookup(leaf) ?? ""
+                if cmd == "upgrade" { check(formula_name(arg) && !old.is_empty(), "Not installed: $arg")? }
+                if formula_name(arg) && !old.is_empty() {
+                    check(std.sys.Fs.stat("$root/store/$old/$leaf")?.kind == .Dir, "$leaf is a local file. Use ./ to update it.")?
+                    if cmd == "install" { continue }
+                    check(!std.sys.Fs.exists("$root/store/$old/$leaf/.pulse-source")?, "Use pulse install --source $leaf to update this source build")?
+                }
+                if formula_name(arg) { requests.push(arg.clone()); continue }
+                let key = import_local(root, path, leaf)?
+                if (items.lookup(leaf) ?? "") != key { changed = true; items.insert(leaf.clone(), key.clone()) }
+            } else {
+                let leaf = if cask { "cask:$arg" } else { arg.clone() }
+                check(items.contains(leaf), "Not installed: $arg")?
+                let _old = items.remove(leaf)
+                changed = true
+            }
+        }
+        if !requests.is_empty() {
+            if install_packages(root, requests, cask, mut items)? { changed = true }
+        }
+        if changed { publish(root, profile, items)? } else { verify(root, gen)? }
+    } else if cmd == "history" || cmd == "browse" || cmd == "rollback" {
+        let numbers = generations(profile)?
+        let target = ""
+        if cmd == "rollback" {
+            if args.len() == 2 { target = args[1].clone() }
+            else {
+                check(std.sys.Fs.exists("$gen/parent")?, "No previous generation")?
+                target = read("$gen/parent")?
+            }
+        } else {
+            let plain = cmd == "history" && (args.len() == 2 || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1))
+            let s = History { profile: name.clone(), active: id.clone() }
+            for i in 0u64..numbers.len() {
+                let number = numbers[numbers.len() - i - 1]
+                let saved = packages("$profile/$number")?
+                let mark = if "$number" == id { "*" } else { " " }
+                let label = "$mark $number  ${describe(saved)}"
+                if plain { std.sys.Stdio.write_out("$label\n")? }
+                else {
+                    s.ids.push("$number")
+                    s.labels.push(label.clone())
+                    s.changes.push(changes(items, saved))
+                }
+            }
+            if plain { return }
+            check(!s.ids.is_empty() && pulse.run(mut s, draw, update, .Some(terminal.caps_from_env())) == 0, "Interactive terminal required")?
+            if !s.accepted { return }
+            target = s.ids[s.selected].clone()
+        }
+        let n = std.num.parse_u64(target) ?? 0
+        check(numbers.contains(n) && "$n" == target, "No such generation")?
+        verify(root, "$profile/$target")?
+        switch_link(root, "$profile/current", "$profile/$target")?
+    } else if cmd == "verify" {
+        verify(root, gen)?
+        std.sys.Stdio.write_out("Verified package contents\n")?
+    }
+    let now = current(profile)?
+    let summary = describe(packages("$profile/$now")?)
+    std.sys.Stdio.write_out("$name  #$now  $summary\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        try {
+            return dispatch(std.sys.Env.var("HOME") ?? "", std.os.args())?
+        } catch {
+            Problem { message } => std.sys.Stdio.write_err_bytes("pulse: $message\n")?,
+            std.sys.IoError { kind, path } => std.sys.Stdio.write_err_bytes("pulse: $kind $path\n")?,
+        }
+    }
+    1
+}

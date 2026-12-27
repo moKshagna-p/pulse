@@ -1,0 +1,81 @@
+namespace pack
+
+struct Source { url: str, sha: str }
+
+fn parse_source(raw: str, name: str) -> Source fails { Problem, std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    check(doc.field("name")?.as_str()? == name && !doc.field("disabled")?.as_bool()?, "Unavailable formula: $name")?
+    check(!doc.field("post_install_defined")?.as_bool()?, "$name requires a Homebrew post-install step")?
+    let stable = doc.field("urls")?.field("stable")?
+    let url = stable.field("url")?.as_str()?
+    let sha = stable.field("checksum")?.as_str()?
+    check(url.starts_with("https://"), "Expected an HTTPS source release")?
+    check_sha(sha)?
+    Source { url, sha }
+}
+
+fn build_step(work: str, dir: str, argv: Vec<str>) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["HOME=$work", "TMPDIR=$work", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+    let out = std.sys.Process.run_status(cmd)?
+    check(out.status == std.sys.Exit.Code { code: 0 }, "${argv[0]} failed: ${out.stderr.trim()}")?
+}
+
+fn build_source(root: str, work: str, name: str, sha: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    check(content("$work/archive")? == sha, "Source checksum mismatch for $name")?
+    let src = "$work/src"
+    std.sys.Fs.create_dir_mode(src, 0o700)?
+    let _tar = command("/usr/bin/tar", ["-xf", "$work/archive", "--no-same-owner", "-C", src.clone()])?
+    let entries = std.sys.Fs.list(src)?
+    check(entries.len() == 1 && entries[0].kind == .Dir, "Expected one source directory")?
+    let dir = "$src/${entries[0].name}"
+    let _validated = digest(dir, name)?
+    check(std.sys.Fs.exists("$dir/configure")? && std.sys.Fs.lstat("$dir/configure")?.kind == .File, "Expected an upstream configure script")?
+    // The compiled prefix stays stable when the staged files move into the content store.
+    let prefix = "$root/sources/$sha/$name"
+    build_step(work, dir, ["/bin/sh", "./configure", "--prefix=$prefix"])?
+    build_step(work, dir, ["/usr/bin/make", "-j4"])?
+    build_step(work, dir, ["/usr/bin/make", "install", "DESTDIR=$work/staged"])?
+    let dest = "$work/package/$name"
+    std.sys.Fs.make_dir_all(dest)?
+    std.sys.Fs.rename("$work/staged$prefix", "$dest/$name")?
+    check(std.sys.Fs.lstat("$dest/$name")?.kind == .Dir, "Missing staged installation")?
+    std.sys.write_text("$dest/.pulse-source", sha)?
+    let key = digest(dest, name)?
+    if !std.sys.Fs.exists("$root/store/$key")? {
+        let _mode = command("/bin/chmod", ["-R", "a-w", dest.clone()])?
+        std.sys.Fs.rename("$work/package", "$root/store/$key")?
+    } else { check(digest("$root/store/$key/$name", name)? == key, "Corrupt source build for $name")? }
+    std.sys.Fs.make_dir_all("$root/sources/$sha")?
+    std.sys.Fs.symlink("$root/store/$key/$name/$name", prefix)?
+    key
+}
+
+fn install_source(root: str, name: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    check(formula_name(name), "Expected one formula name for --source")?
+    let cache = "$root/cache"
+    let work = "$root/download"
+    prepare_download(cache, work)?
+    defer tidy(work)
+    metadata(cache, work, "formula", [name.clone()], false)?
+    let raw = read("$cache/formula-$name.json")?
+    let source = try { parse_source(raw, name)? } catch {
+        std.json.Bad { .. } => fail Problem { message: "Missing pinned source release for $name" }, _ => ?,
+    }
+    let prefix = "$root/sources/${source.sha}/$name"
+    if std.sys.Fs.exists(prefix)? {
+        let target = std.sys.Fs.read_link(prefix)?
+        let parts = target.split("/")
+        check(parts.len() >= 3, "Invalid source prefix")?
+        let key = parts[parts.len() - 3]
+        check_sha(key)?
+        check(target == "$root/store/$key/$name/$name" && read("$root/store/$key/$name/.pulse-source")? == source.sha, "Invalid source prefix")?
+        return key.clone()
+    }
+    std.sys.Stdio.write_err_bytes("Building $name from ${source.url} with upstream configure and make as your user…\n")?
+    let files: Vec<str> = []
+    queue(mut files, "$work/archive", source.url)
+    fetch(files, false, false)?
+    build_source(root, work, name, source.sha)?
+}

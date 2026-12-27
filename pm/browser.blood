@@ -1,0 +1,85 @@
+namespace pack
+
+struct History {
+    profile: str
+    active: str
+    ids: Vec<str> = []
+    labels: Vec<str> = []
+    changes: Vec<Vec<str>> = []
+    selected: u64 = 0
+    offset: u64 = 0
+    searching: bool = false
+    query: pulse.TextInputState = pulse.TextInputState.single_line()
+    confirm: bool = false
+    accepted: bool = false
+}
+
+fn changes(before: Map<str, str>, after: Map<str, str>) -> Vec<str> {
+    let rows: Vec<str> = []
+    for name in before.keys_view() {
+        let old = before.lookup(name) ?? ""
+        if after.lookup(name) is .Some(key) {
+            if key != old { rows.push("~ $name  ${old[0..10]} → ${key[0..10]}") }
+        } else { rows.push("- $name") }
+    }
+    for name in after.keys_view() { if !before.contains(name) { rows.push("+ $name") } }
+    rows.sort()
+    rows
+}
+
+fn draw(mut s: History, mut f: pulse.Frame, _full: bool) {
+    let body = f.area()
+    terminal.clear_rect(mut f.screen.grid, terminal.rect(body.x, body.y, body.w, body.h), f.theme.text)
+    if body.h < 5 || body.w < 30 { f.text(body, "Resize to 30 × 5", f.theme.accent); return }
+    f.status_bar(body.rows(1), "Pulse  /  ${s.profile}", "active #${s.active}")
+    let list = body.rows((body.h - 2) / 2)
+    let start = if s.selected >= list.h { s.selected + 1 - list.h } else { 0u64 }
+    for i in start..std.num.min(s.ids.len(), start + list.h) {
+        let row = list.rows(1)
+        if i == s.selected { f.text(row, "› ${s.labels[i]}", f.theme.accent) }
+        else { f.text(row, "  ${s.labels[i]}", f.theme.text) }
+    }
+    let diff = s.changes[s.selected]
+    f.text(body.rows(1), "From #${s.active} to #${s.ids[s.selected]}  ·  ${diff.len()}", f.theme.muted)
+    let rows = body.rows(body.h - 1)
+    for i in s.offset..std.num.min(s.offset + rows.h, diff.len()) {
+        let style = if diff[i].starts_with("~") { f.theme.foreground(f.theme.warning) } else { f.theme.diff_style(diff[i]) }
+        f.text(rows.rows(1), diff[i], style)
+    }
+    if s.searching { f.focus = 1; f.text_input(1, body, s.query, "Find generation"); return }
+    let hint = if s.confirm { "Restore #${s.ids[s.selected]}?  y yes  n cancel" } else { "j/k select   / find   d/u changes   Enter restore   q quit" }
+    f.text(body, hint, f.theme.accent)
+}
+
+fn update(mut s: History, move e: pulse.Input) -> bool {
+    let k = e.key
+    if k == 'c' && (e.mods & terminal.MOD_CTRL) != 0 { return false }
+    if s.searching {
+        if k == terminal.KEY_ESCAPE || k == terminal.KEY_ENTER { s.searching = false }
+        else if s.query.update(1, e.area, e) is .Changed {
+            let best = std.i64.MIN
+            for i in 0u64..s.labels.len() {
+                if pulse.fuzzy_score(s.query.text(), s.labels[i]) is .Some(score) && score > best {
+                    best = score
+                    s.selected = i
+                    s.offset = 0
+                }
+            }
+        }
+        return true
+    }
+    if k == 'q' || k == terminal.KEY_ESCAPE { return false }
+    if e.area.h < 5 || e.area.w < 30 { return true }
+    let old = s.selected
+    if s.confirm {
+        if k == 'y' { s.accepted = true; return false }
+        if k == 'n' { s.confirm = false }
+    } else if k == '/' { s.query.clear(); s.searching = true }
+    else if k == 'd' && s.offset + 1 < s.changes[s.selected].len() { s.offset += 1 }
+    else if k == 'u' && s.offset > 0 { s.offset -= 1 }
+    else if (k == 'j' || k == terminal.KEY_DOWN) && s.selected + 1 < s.ids.len() { s.selected += 1 }
+    else if (k == 'k' || k == terminal.KEY_UP) && s.selected > 0 { s.selected -= 1 }
+    else if k == terminal.KEY_ENTER && s.ids[s.selected] != s.active { s.confirm = true }
+    if old != s.selected { s.offset = 0 }
+    true
+}

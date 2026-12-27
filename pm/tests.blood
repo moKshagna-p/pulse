@@ -1,0 +1,470 @@
+namespace pack
+
+fn run(home: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { Problem, std.sys.IoError } {
+    assert dispatch(home, args)? == 0
+}
+
+fn tool(path: str, value: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    std.sys.write_text(path, "#!/bin/sh\necho $value\n")?
+    let _mode = command("/bin/chmod", ["755", path.clone()])?
+}
+
+test "package updates, shared store, branch rollback and profile isolation" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let exe = "$root/active/bin/hello"
+        let profile = "$root/profiles/default"
+        tool("$home/hello", "one")?
+        run(home, ["install", "$home/hello"])?
+        tool("$home/hello", "two")?
+        assert command(exe, [])? == "one"
+        run(home, ["install", "$home/hello"])?
+        assert command(exe, [])? == "two"
+        run(home, ["use", "work"])?
+        assert !std.sys.Fs.exists(exe)?
+        run(home, ["install", "$home/hello"])?
+        assert std.sys.Fs.list("$root/store")?.len() == 2
+        run(home, ["use", "default"])?
+        run(home, ["rollback"])?
+        run(home, ["remove", "hello"])?
+        assert !std.sys.Fs.exists(exe)?
+        run(home, ["rollback"])?
+        assert command(exe, [])? == "one"
+        assert current(profile)? == "2"
+        run(home, ["rollback", "3"])?
+        run(home, ["install", "$home/hello"])?
+        assert current(profile)? == "3" && generations(profile)?.len() == 4
+    }
+}
+
+test "package failed imports, bad profile names and corrupt rollback leave current unchanged" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let profile = "$root/profiles/default"
+        tool("$home/hello", "one")?
+        assert try { run(home, ["install", "$home/hello", "$home/missing"])?; false } catch { _ => true }
+        assert current(profile)? == "1"
+        assert try { run(home, ["use", "../store"])?; false } catch { _ => true }
+        run(home, ["install", "$home/hello"])?
+        let stored = std.sys.Fs.read_link("$root/active/bin/hello")?
+        assert (std.sys.Fs.stat(stored)?.mode & 0o222) == 0
+        tool(stored, "edited")?
+        assert try { run(home, ["verify"])?; false } catch { _ => true }
+        run(home, ["rollback"])?
+        assert try { run(home, ["rollback", "2"])?; false } catch { _ => true }
+        assert current(profile)? == "1"
+    }
+}
+
+test "package app links stay in bundle, setup is repeatable and rollback restores app" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let app = "$home/Demo Tool.app"
+        let mac = "$app/Contents/MacOS"
+        std.sys.Fs.make_dir_all(mac)?
+        std.sys.write_text("$app/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>demo</string></dict></plist>")?
+        tool("$mac/demo", "demo")?
+        std.sys.Fs.symlink("/bin/sh", "$mac/current")?
+        assert try { run(home, ["install", app.clone()])?; false } catch { _ => true }
+        std.sys.Fs.remove("$mac/current")?
+        std.sys.Fs.symlink("demo", "$mac/current")?
+        run(home, ["install", app.clone()])?
+        run(home, ["setup"])?
+        run(home, ["setup"])?
+        let installed = "$home/Applications/Pulse/Demo Tool.app/Contents/MacOS/current"
+        assert command(installed, [])? == "demo"
+        run(home, ["remove", "Demo Tool.app"])?
+        assert !std.sys.Fs.exists(installed)?
+        run(home, ["rollback"])?
+        assert command(installed, [])? == "demo"
+        let _cleanup = command("/bin/chmod", ["-R", "u+w", "$home/.local/share/pulse-pm/store"])?
+    }
+}
+
+test "package redirected links are rejected and setup never overwrites files" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        tool("$home/hello", "one")?
+        run(home, ["install", "$home/hello"])?
+        let link = "$home/.local/share/pulse-pm/active/bin/hello"
+        std.sys.Fs.remove(link)?
+        std.sys.Fs.symlink("$home/hello", link)?
+        assert try { run(home, ["verify"])?; false } catch { _ => true }
+        assert try { run(home, ["install", "$home/hello"])?; false } catch { _ => true }
+        std.sys.Fs.make_dir_all("$home/.local/bin")?
+        std.sys.write_text("$home/.local/bin/pulse", "mine")?
+        assert try { run(home, ["setup"])?; false } catch { _ => true }
+        assert read("$home/.local/bin/pulse")? == "mine"
+    }
+}
+
+test "package store serialization keeps Unicode names compatible" {
+    assert quoted("é 🚀") == "\"\\u00e9 \\ud83d\\ude80\""
+    assert quoted("a\"b") == "\"a\\\"b\""
+}
+
+test "package history requires explicit confirmation" {
+    let s = History { profile: "default", active: "2", ids: ["2", "1"], labels: ["latest", "first"], changes: [[], ["- hello"]] }
+    let f = pulse.Frame.new(60, 12)
+    draw(mut s, mut f, true)
+    let keys: Vec<u32> = ['j', terminal.KEY_ENTER, 'n', terminal.KEY_ENTER]
+    for k in keys {
+        assert update(mut s, pulse.Input { key: k, area: f.area() })
+        assert !s.accepted
+    }
+    assert s.selected == 1 && s.confirm
+    assert !update(mut s, pulse.Input { key: 'y', area: f.area() })
+    assert s.accepted
+}
+
+test "package bottle metadata selects the matching platform and rejects untrusted URLs" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = "{\"name\":\"tool\",\"disabled\":false,\"post_install_defined\":false,\"versions\":{\"stable\":\"1.2\"},\"dependencies\":[],\"variations\":{\"arm64_tahoe\":{\"dependencies\":[\"lib\"]}},\"bottle\":{\"stable\":{\"files\":{\"arm64_tahoe\":{\"cellar\":\":any\",\"sha256\":\"$sha\",\"url\":\"https://ghcr.io/v2/homebrew/core/tool/blobs/sha256:$sha\"}}}}}"
+    let bottle = parse_bottle(raw, "tool", "arm64_tahoe")?
+    let fixed = parse_bottle(raw.replace(":any", "/opt/homebrew/Cellar"), "tool", "arm64_tahoe")?
+    assert fixed.fixed && fixed.relocate && !bottle.fixed
+    let universal = parse_bottle(raw.replace("arm64_tahoe", "all"), "tool", "arm64_sonoma")?
+    assert universal.sha == sha && universal.deps.is_empty()
+    assert bottle.relocate && bottle.deps.len() == 1 && bottle.deps[0] == "lib"
+    assert try { let _bad = parse_bottle(raw.replace("ghcr.io", "example.org"), "tool", "arm64_tahoe")?; false } catch { _ => true }
+    assert try { let _bad = parse_bottle(raw.replace(":any", "/opt/homebrew"), "tool", "arm64_tahoe")?; false } catch { _ => true }
+    assert try { let _bad = parse_bottle(raw, "tool", "arm64_sonoma")?; false } catch { _ => true }
+    assert !formula_name("../tool") && !formula_name("./tool") && !formula_name("Demo.app") && formula_name("openssl@3")
+    assert library_path("@@HOMEBREW_CELLAR@@/jq/1.8.2/lib/libjq.dylib")? == "jq/lib/libjq.dylib"
+    assert library_path("@@HOMEBREW_PREFIX@@/opt/pcre2/lib/libpcre2.dylib")? == "pcre2/lib/libpcre2.dylib"
+}
+
+test "package bottle checksum precedes extraction, commands are atomic and rollback restores them" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let profile = "$root/profiles/default"
+        run(home, ["list"])?
+        std.sys.Fs.make_dir_all("$home/demo/1/bin")?
+        tool("$home/demo/1/bin/one", "first")?
+        tool("$home/demo/1/bin/two", "second")?
+        let _tar = command("/usr/bin/tar", ["-czf", "$home/archive", "-C", home.clone(), "demo"])?
+        let bottle = Bottle { name: "demo", version: "1", url: "", sha: "wrong", deps: [], relocate: false }
+        let tree = "$home/stage/demo"
+        std.sys.Fs.make_dir_all(tree)?
+        assert try { unpack(home, tree, bottle)?; false } catch { Problem { message } => message.contains("Checksum mismatch"), _ => false }
+        assert !std.sys.Fs.exists("$tree/demo")?
+        bottle.sha = content("$home/archive")?
+        unpack(home, tree, bottle)?
+        let key = digest(tree, "demo")?
+        std.sys.Fs.rename("$home/stage", "$root/store/$key")?
+        let items = Map.new<str, str>()
+        items.insert("demo", key.clone())
+        publish(root, profile, items)?
+        assert command("$root/active/bin/one", [])? == "first"
+        assert command("$root/active/bin/two", [])? == "second"
+        tool("$home/one", "conflict")?
+        assert try { run(home, ["install", "$home/one"])?; false } catch { Problem { message } => message.contains("conflict"), _ => false }
+        assert current(profile)? == "2"
+        run(home, ["remove", "demo"])?
+        assert !std.sys.Fs.exists("$root/active/bin/one")?
+        run(home, ["rollback"])?
+        assert command("$root/active/bin/one", [])? == "first"
+    }
+}
+
+test "package library-only formula is reusable offline and still checked for tampering" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let profile = "$root/profiles/default"
+        run(home, ["list"])?
+        std.sys.Fs.make_dir_all("$home/stage/demo/demo/include")?
+        std.sys.write_text("$home/stage/demo/demo/include/test.h", "header")?
+        let key = digest("$home/stage/demo", "demo")?
+        std.sys.Fs.rename("$home/stage", "$root/store/$key")?
+        let items = Map.new<str, str>()
+        items.insert("demo", key.clone())
+        publish(root, profile, items)?
+        run(home, ["install", "demo"])?
+        run(home, ["prefix", "demo"])?
+        assert current(profile)? == "2" && std.sys.Fs.list("$root/active/bin")?.is_empty()
+        std.sys.write_text("$root/store/$key/demo/demo/include/test.h", "corrupt")?
+        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => false }
+        assert current(profile)? == "2"
+    }
+}
+
+test "package casks accept one pinned ZIP or DMG app and reject scripts or incompatible releases" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = "{\"token\":\"demo\",\"disabled\":false,\"variations\":{},\"url\":\"https://example.org/demo.zip\",\"sha256\":\"$sha\",\"depends_on\":{\"macos\":{\">=\":[\"15\"]}},\"artifacts\":[{\"app\":[\"Demo.app\"]},{\"zap\":[]}]}"
+    assert parse_cask(raw.replace(".zip", ".dmg"), "demo", 26)?.app == "Demo.app"
+    assert parse_cask(raw, "demo", 26)?.app == "Demo.app"
+    assert try { let _bad = parse_cask(raw, "demo", 14)?; false } catch { _ => true }
+    for word in ["postflight", "pkg", "installer"] {
+        assert try { let _bad = parse_cask(raw.replace("zap", word), "demo", 26)?; false } catch { _ => true }
+    }
+    for bad in [raw.replace(sha, "no_check"), raw.replace("Demo.app", "../Demo.app"), raw.replace("https:", "http:"), raw.replace(".zip", ".pkg"), raw.replace(sha, sha.replace("a", "z"))] {
+        assert try { let _bad = parse_cask(bad, "demo", 26)?; false } catch { _ => true }
+    }
+}
+
+test "package metadata expires and shared dependencies invalidate every affected recipe" {
+    assert fresh(100, 100) && fresh(100, 100 + METADATA_TTL_NS - 1)
+    assert !fresh(100, 99) && !fresh(100, 100 + METADATA_TTL_NS)
+    let graph = Map.new<str, Bottle>()
+    for name in ["one", "two"] {
+        graph.insert(name.clone(), Bottle { name: name.clone(), version: "1", sha: "a", url: "", deps: ["lib"], relocate: false })
+    }
+    graph.insert("lib", Bottle { name: "lib", version: "1", sha: "b", url: "", deps: [], relocate: false })
+    let seen = Set.new<str>()
+    let plan: Vec<str> = []
+    closure(graph, "one", mut seen, mut plan)?
+    closure(graph, "two", mut seen, mut plan)?
+    assert plan.len() == 3 && plan[0] == "lib" && plan[1] == "one" && plan[2] == "two"
+    let one = recipe(graph, ["lib", "one"], "mac")?
+    let two = recipe(graph, ["lib", "two"], "mac")?
+    assert one != two && one != recipe(graph, ["lib", "one"], "other")?
+    graph.insert("lib", Bottle { name: "lib", version: "1", sha: "c", url: "", deps: [], relocate: false })
+    assert one != recipe(graph, ["lib", "one"], "mac")?
+    assert two != recipe(graph, ["lib", "two"], "mac")?
+}
+
+test "package cached upgrade verifies the active tree and rejects a corrupted dependency" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        if std.os.target() != .MacOs || std.os.host_arch() != .Some(std.os.CpuArch.Aarch64) { return }
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let cache = "$root/cache"
+        let profile = "$root/profiles/default"
+        run(home, ["list"])?
+        std.sys.Fs.make_dir_all(cache)?
+        let tag = platform()?
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let raw = "{\"name\":\"demo\",\"disabled\":false,\"post_install_defined\":false,\"versions\":{\"stable\":\"1\"},\"dependencies\":[],\"variations\":{},\"bottle\":{\"stable\":{\"files\":{\"$tag\":{\"cellar\":\":any_skip_relocation\",\"sha256\":\"$sha\",\"url\":\"https://ghcr.io/v2/homebrew/core/demo/blobs/sha256:$sha\"}}}}}"
+        std.sys.write_text("$cache/formula-demo.json", raw)?
+        let graph = resolve(cache, home, ["demo"], tag, false)?
+        let id = recipe(graph, ["demo"], tag)?
+        let dir = "$cache/$id/demo"
+        std.sys.Fs.make_dir_all("$dir/bin")?
+        tool("$dir/bin/demo", "ok")?
+        std.sys.write_text("$cache/$id/.digest", digest(dir, "demo")?)?
+        run(home, ["install", "demo"])?
+        std.sys.Fs.make_dir_all("$root/download/partial")?
+        std.sys.write_text("$root/download/partial/file", "interrupted")?
+        let _lock = command("/bin/chmod", ["555", "$root/download/partial"])?
+        run(home, ["upgrade", "demo"])?
+        assert current(profile)? == "2" && !std.sys.Fs.exists("$root/download")?
+        let exe = std.sys.Fs.resolve("$root/active/bin/demo")?
+        assert std.sys.Fs.stat(exe)?.inode == std.sys.Fs.stat("$dir/bin/demo")?.inode
+        let _mode = command("/bin/chmod", ["700", exe.clone()])?
+        assert try { run(home, ["upgrade", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt"), _ => false }
+        assert current(profile)? == "2"
+        run(home, ["use", "other"])?
+        assert try { run(home, ["install", "demo"])?; false } catch { Problem { message } => message.contains("Corrupt cached"), _ => false }
+        let _cleanup = command("/bin/chmod", ["-R", "u+w", "$root/store"])?
+    }
+}
+
+test "package projects accept only unique formulae and no hooks" {
+    let names = project_names("# tools\npackages = [\n 'rg', # find\n \"jq\",\n]")?
+    assert names == ["jq", "rg"]
+    for raw in ["", "packages = []", "packages = ['a','a']", "packages = ['../tool']", "packages = ['a']\nrun = 'touch bad'", "packages = ['a',,]"] {
+        assert try { let _names = project_names(raw)?; false } catch { Problem { .. } => true }
+    }
+}
+
+test "package project locks bind roots, platform and complete registry dependency graph" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let bottles = Map.new<str, Bottle>()
+    for name in ["demo", "lib"] {
+        let deps: Vec<str> = if name == "demo" { ["lib"] } else { [] }
+        bottles.insert(name.clone(), Bottle { name: name.clone(), version: "1", sha: sha.clone(), url: "https://ghcr.io/v2/homebrew/core/$name/blobs/sha256:$sha", deps, relocate: false })
+    }
+    let lock = ProjectLock { format: 1, platform: "mac", packages: ["demo"], bottles }
+    let raw = std.json.encode(lock)
+    assert locked_graph(raw, ["demo"], "mac")?.len() == 2
+    assert try { let _bad = locked_graph(raw, ["demo"], "other")?; false } catch { Problem { .. } => true }
+    assert try { let _bad = locked_graph(raw, ["lib"], "mac")?; false } catch { Problem { .. } => true }
+    for bad in [raw.replace("ghcr.io", "example.org"), raw.replace(sha, "bad"), raw.replace("[\"lib\"]", "[\"missing\"]"), raw.replace("[\"lib\"]", "[]")] {
+        assert try { let _bad = locked_graph(bad, ["demo"], "mac")?; false } catch { Problem { .. } => true }
+    }
+}
+
+test "package run preserves arguments, status and active generation and cleans up" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let path = "$home/demo"
+        std.sys.write_text(path, "#!/bin/sh\n[ \"$$1\" = 'a b; echo' ] && exit 42\nexit 3\n")?
+        let _mode = command("/bin/chmod", ["755", path.clone()])?
+        assert dispatch(home, ["run", path.clone(), "a b; echo"])? == 42
+        assert !std.sys.Fs.exists("$root/active")?
+        run(home, ["use", "work"])?
+        assert dispatch(home, ["run", path.clone(), "--", "demo"])? == 3
+        assert std.sys.Fs.read_link("$root/active")? == "$root/profiles/work/current"
+        assert generations("$root/profiles/work")?.len() == 1 && !std.sys.Fs.exists("$root/active/bin/demo")?
+        for entry in std.sys.Fs.list(root)? { assert !entry.name.starts_with("env-") }
+    }
+}
+
+test "package history colors additions, removals and replacements relative to active" {
+    let before = Map.new<str, str>()
+    let after = Map.new<str, str>()
+    before.insert("old", "0000000000")
+    before.insert("demo", "1111111111")
+    after.insert("demo", "2222222222")
+    after.insert("new", "3333333333")
+    let diff = changes(before, after)
+    assert diff == ["+ new", "- old", "~ demo  1111111111 → 2222222222"]
+    let s = History { profile: "work", active: "2", ids: ["1"], labels: ["first"], changes: [diff] }
+    let f = pulse.Frame.new(70, 14)
+    draw(mut s, mut f, true)
+    assert terminal.cell_style(f.screen.grid, 0, 7).fg == f.theme.success
+    assert terminal.cell_style(f.screen.grid, 0, 8).fg == f.theme.danger
+    assert terminal.cell_style(f.screen.grid, 0, 9).fg == f.theme.warning
+}
+
+test "package fixed scripts keep executable mode and expand Homebrew directories" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        tool("$dir/example", "@@HOMEBREW_CELLAR@@/foo @@HOMEBREW_PREFIX@@/etc")?
+        relocate_text("$dir/example", true)?
+        assert command("$dir/example", [])? == "/opt/homebrew/Cellar/foo /opt/homebrew/etc"
+    }
+}
+
+test "package source metadata requires pinned HTTPS releases without install hooks" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = "{\"name\":\"demo\",\"disabled\":false,\"post_install_defined\":false,\"urls\":{\"stable\":{\"url\":\"https://example.org/demo.tar.gz\",\"checksum\":\"$sha\"}}}"
+    assert parse_source(raw, "demo")?.sha == sha
+    for bad in [raw.replace("https:", "http:"), raw.replace(sha, "no_check"), raw.replace("false", "true"), raw.replace("demo", "wrong")] {
+        assert try { let _source = parse_source(bad, "demo")?; false } catch { Problem { .. } => true, _ => ? }
+    }
+}
+
+test "package explicit source build checks the archive before configure and verifies its prefix" {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = "$home/.local/share/pulse-pm"
+        let work = "$root/download"
+        run(home, ["list"])?
+        std.sys.Fs.make_dir_all("$work/demo")?
+        std.sys.write_text("$work/demo/configure", "echo \"$$1\" | cut -c 10- > prefix\n")?
+        std.sys.write_text("$work/demo/Makefile", "all:\n\t@test -s prefix\ninstall:\n\tmkdir -p \"$$(DESTDIR)$$(shell cat prefix)/bin\"\n\tcp demo \"$$(DESTDIR)$$(shell cat prefix)/bin/\"\n")?
+        tool("$work/demo/demo", "hello")?
+        let _tar = command("/usr/bin/tar", ["-czf", "$work/archive", "-C", work.clone(), "demo"])?
+        assert try { let _key = build_source(root, work, "demo", "bad")?; false } catch { Problem { message } => message.contains("checksum"), _ => ? }
+        assert !std.sys.Fs.exists("$work/src")?
+        let sha = content("$work/archive")?
+        let key = build_source(root, work, "demo", sha)?
+        let items = Map.new<str, str>()
+        items.insert("demo", key.clone())
+        publish(root, "$root/profiles/default", items)?
+        assert command("$root/active/bin/demo", [])? == "hello"
+        assert try { run(home, ["upgrade", "demo"])?; false } catch { Problem { message } => message.contains("--source"), _ => ? }
+        std.sys.Fs.remove("$root/sources/$sha/demo")?
+        std.sys.Fs.symlink(home, "$root/sources/$sha/demo")?
+        assert try { run(home, ["verify"])?; false } catch { Problem { message } => message.contains("prefix"), _ => ? }
+        let _cleanup = command("/bin/chmod", ["-R", "u+w", "$root/store"])?
+    }
+}
+
+test "package Python commands reach the bundled framework even through a profile link" {
+    provide { std.sys.Host } {
+        if std.os.target() != .MacOs { return }
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let fw = "Frameworks/Python.framework/Versions/3.13"
+        std.sys.Fs.make_dir_all("$dir/$fw/bin")?
+        std.sys.Fs.make_dir_all("$dir/bin")?
+        tool("$dir/$fw/bin/python3.13", "\"$$@\"")?
+        std.sys.Fs.symlink("../$fw/bin/python3.13", "$dir/bin/python3.13")?
+        std.sys.write_text("$dir/bin/pip3.13", "#!@@HOMEBREW_CELLAR@@/python@3.13/3.13/bin/python3.13\n")?
+        python_launchers(dir, "3.13")?
+        std.sys.Fs.symlink("$dir/bin/python3.13", "$dir/active")?
+        assert command("$dir/active", ["hello", "two words"])? == "hello two words"
+        assert command("$dir/bin/pip3.13", ["--version"])?.ends_with("/.pulse-bin/pip3.13 --version")
+    }
+}
+
+test "package run matches exact scripts and passes arguments without shell interpolation" {
+    let raw = "{\"scripts\":{\"dev\":\"vite\",\"predev\":\"exit 9\",\"build:web\":\"tsc\"}}"
+    let argv = script_command(raw, ["run", "dev", "--", "--host", "a b; echo", ""])?
+    assert argv[0] == "/bin/sh" && argv[2].ends_with("vite \"$$@\"")
+    assert argv.slice(argv.len() - 4, argv.len()) == ["dev", "--host", "a b; echo", ""]
+    assert !script_command(raw, ["run", "build:web"])?.is_empty()
+    assert script_command(raw, ["run", "build"])?.is_empty()
+    assert script_command("{}", ["run", "jq"])?.is_empty()
+    for bad in ["{", "[]", "{\"scripts\":[]}", "{\"scripts\":{\"dev\":false}}", "{\"scripts\":{\"dev\":\" \"}}"] {
+        assert try { let _bad = script_command(bad, ["run", "dev"])?; false } catch { Problem { .. } => true }
+    }
+}
+
+test "package scripts run shell pipelines with literal arguments and propagate status" {
+    provide { std.sys.Host } {
+        let raw = "{\"scripts\":{\"dev\":\"test \\\"$$npm_lifecycle_event\\\" = dev && printf '%s' ok | grep -q ok && test 'a b; exit 9' =\",\"test\":\"exit 37\"}}"
+        let dev = script_command(raw, ["run", "dev", "--", "a b; exit 9"])?
+        assert launch("", dev)? == 0
+        assert launch("", script_command(raw, ["run", "test"])?)? == 37
+    }
+}
+
+test "package registry limits dependency paths and resolves stable npm ranges" {
+    assert js_name("@scope/demo") && js_name("left-pad")
+    for bad in ["", ".", "../bad", "node_modules", "@scope/../bad", "a/b", "@a/", "-o", "https://bad", "x%2fy"] {
+        assert !js_name(bad)
+    }
+    assert !satisfies(triple("1.0.0"), "1.x.2") && satisfies(triple("1.0.0"), ">= 1 < 2")
+    assert satisfies(triple("1.10.2"), "^1.9.0") && !satisfies(triple("2.0.0"), "^1.9.0")
+    assert !satisfies(triple("0.3.0"), "^0.2.1") && !satisfies(triple("0.0.3"), "^0.0.2")
+    assert satisfies(triple("2.1.7"), "~2.1.1") && !satisfies(triple("2.2.0"), "~2.1.1")
+    assert satisfies(triple("3.7.0"), "1.x || >=3.1.0 <4") && !js_version("1.0.0-rc.1")
+    assert js_platform(["darwin"], "darwin") && !js_platform(["!arm64"], "arm64")
+    let raw = "{\"name\":\"demo\",\"versions\":{\"1.9.0\":{},\"2.0.0\":{},\"1.10.0\":{\"dist\":{\"integrity\":\"chosen\"}}}}"
+    assert js_release(raw, "demo", "^1.0.0")?.integrity == "chosen"
+}
+
+test "package locked JavaScript install links executables and checks cached archives before extraction" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let cache = "$dir/cache"
+        let archive = "$cache/@acme+demo@1.0.0.tgz"
+        std.sys.Fs.make_dir_all(cache)?
+        std.sys.Fs.make_dir_all("$dir/package")?
+        std.sys.write_text("$dir/package/package.json", "{\"name\":\"@acme/demo\",\"version\":\"1.0.0\",\"bin\":{\"demo\":\"cli\"},\"scripts\":{\"install\":\"exit 9\"}}")?
+        tool("$dir/package/cli", "ok")?
+        let _tar = command("/usr/bin/tar", ["-czf", archive.clone(), "-C", dir.clone(), "package"])?
+        let old = JsLock { packages: Map.new<str, JsPin>() }
+        old.packages.insert("@acme/demo@latest", JsPin { version: "1.0.0", integrity: js_integrity(archive)? })
+        let requests: Vec<JsRequest> = [JsRequest { name: "@acme/demo", spec: "latest", parent: "", optional: false }]
+        let additions = Map.new<str, str>()
+        additions.insert("@acme/demo", "latest")
+        let lock = js_install_tree(cache, "$dir/first", requests, old, mut additions)?
+        assert lock.packages.len() == 1 && lock.packages.contains("@acme/demo@1.0.0")
+        assert command("$dir/first/node_modules/.bin/demo", [])? == "ok"
+        std.sys.write_text(archive, "corrupt")?
+        assert try { let _bad = js_install_tree(cache, "$dir/second", requests, old, mut additions)?; false } catch { Problem { message } => message.contains("Integrity mismatch"), _ => ? }
+        assert !std.sys.Fs.exists("$dir/second/node_modules/@acme/demo")?
+    }
+}

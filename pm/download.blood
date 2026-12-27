@@ -1,0 +1,202 @@
+namespace pack
+
+fn queue(mut args: Vec<str>, path: str, url: str) {
+    args.push("-o")
+    args.push(path.clone())
+    args.push(url.clone())
+}
+
+fn fetch(files: Vec<str>, bottles: bool, metadata: bool) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    if files.is_empty() { return }
+    let timeout = if metadata { "30" } else { "300" }
+    let limit = if metadata { "4194304" } else { "1073741824" }
+    let args: Vec<str> = ["-q", "-gfsSL", "--proto", "=https", "--parallel", "--parallel-max", "4", "--fail-early", "--max-time", timeout, "--max-filesize", limit]
+    if bottles { args.push("-H"); args.push("Authorization: Bearer QQ==") }
+    for arg in files { args.push(arg.clone()) }
+    let _fetch = command("/usr/bin/curl", args)?
+}
+
+const METADATA_TTL_NS: i64 = 300000000000
+
+fn fresh(stamp: i64, now: i64) -> bool {
+    stamp <= now && stamp > now - METADATA_TTL_NS
+}
+
+fn metadata(cache: str, work: str, kind: str, names: Vec<str>, refresh: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let files: Vec<str> = []
+    let pending: Vec<str> = []
+    let now = std.time.wall_ns()
+    for name in names {
+        check(formula_name(name), "Invalid package: $name")?
+        let file = "$kind-$name.json"
+        if !refresh && std.sys.Fs.exists("$cache/$file")? {
+            let st = std.sys.Fs.lstat("$cache/$file")?
+            let stamp = st.modified.ns
+            if st.kind == .File && st.len <= 4194304 && fresh(stamp, now) { continue }
+        }
+        queue(mut files, "$work/$file", "https://formulae.brew.sh/api/$kind/$name.json")
+        pending.push(file.clone())
+    }
+    fetch(files, false, true)?
+    for file in pending { std.sys.Fs.rename("$work/$file", "$cache/$file")? }
+}
+
+fn resolve(cache: str, work: str, names: Vec<str>, tag: str, refresh: bool) -> Map<str, Bottle> needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let graph = Map.new<str, Bottle>()
+    let seen = Set.new<str>()
+    let wave: Vec<str> = []
+    for name in names { if seen.insert(name.clone()) { wave.push(name.clone()) } }
+    while !wave.is_empty() {
+        check(seen.len() <= 100, "Dependency limit exceeded")?
+        metadata(cache, work, "formula", wave, refresh)?
+        let next: Vec<str> = []
+        for name in wave {
+            let path = "$cache/formula-$name.json"
+            let raw = read(path)?
+            let bottle = try { parse_bottle(raw, name, tag)? } catch {
+                std.json.Bad { .. } => fail Problem { message: "Invalid or missing bottle metadata for $name" }, _ => ?,
+            }
+            for dep in bottle.deps {
+                if seen.insert(dep.clone()) { next.push(dep.clone()) }
+            }
+            graph.insert(name.clone(), move bottle)
+        }
+        wave = move next
+    }
+    graph
+}
+
+fn closure(graph: Map<str, Bottle>, name: str, mut seen: Set<str>, mut plan: Vec<str>) fails { Problem } {
+    if !seen.insert(name.clone()) { return }
+    let .Some(bottle) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+    for dep in bottle.deps { closure(graph, dep.clone(), mut seen, mut plan)? }
+    plan.push(name.clone())
+}
+
+fn recipe(graph: Map<str, Bottle>, plan: Vec<str>, tag: str) -> str fails { Problem } {
+    let hash = std.crypto.Sha256.new()
+    hash.update("$tag\n")
+    for name in plan {
+        let .Some(b) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+        if b.fixed { hash.update("fixed-v2 /opt/homebrew/Cellar\n") }
+        hash.update("$name ${b.sha} ${b.relocate}\n")
+    }
+    std.enc.hex_str(hash.finish())
+}
+
+fn clear_stage(path: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    tidy(path)
+    if !std.sys.Fs.exists(path)? { return }
+    // Interrupted hard-link copies can leave read-only directories. Never chmod the shared files.
+    let _dirs = command("/usr/bin/find", [path.clone(), "-type", "d", "-exec", "/bin/chmod", "u+w", "{}", "+"])?
+    std.sys.Fs.remove_tree(path)?
+}
+
+fn prepare_download(cache: str, work: str) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(cache)?
+    clear_stage(work)?
+    std.sys.Fs.create_dir_mode(work, 0o700)?
+}
+
+fn install_packages(root: str, names: Vec<str>, cask: bool, mut items: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let cache = "$root/cache"
+    let work = "$root/download"
+    prepare_download(cache, work)?
+    defer tidy(work)
+    if cask { return install_apps(root, cache, work, names, mut items)? }
+    let tag = platform()?
+    let graph = resolve(cache, work, names, tag, false)?
+    install_graph(root, names, tag, graph, mut items)?
+}
+
+fn install_graph(root: str, names: Vec<str>, tag: str, graph: Map<str, Bottle>, mut items: Map<str, str>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let cache = "$root/cache"
+    let work = "$root/download"
+    let plans = Map.new<str, Vec<str>>()
+    let ids = Map.new<str, str>()
+    let files: Vec<str> = []
+    for name in graph.keys_view() {
+        let .Some(b) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+        if b.fixed {
+            check(b.relocate && std.sys.Fs.exists("/opt/homebrew/bin/brew")? && std.sys.Fs.stat("/opt/homebrew/Cellar")?.kind == .Dir, "$name requires Homebrew at /opt/homebrew")?
+            std.sys.Stdio.write_err_bytes("$name uses the existing /opt/homebrew prefix\n")?
+        }
+        let plan: Vec<str> = []
+        let seen = Set.new<str>()
+        closure(graph, name, mut seen, mut plan)?
+        let id = recipe(graph, plan, tag)?
+        ids.insert(name.clone(), id.clone())
+        plans.insert(name.clone(), move plan)
+    }
+    let changed: Vec<str> = []
+    for name in names {
+        let old = items.lookup(name) ?? ""
+        let path = "$root/store/$old/$name/.pulse-recipe"
+        if !old.is_empty() && std.sys.Fs.exists(path)? && read(path)? == (ids.lookup(name) ?? "") { continue }
+        changed.push(name.clone())
+    }
+    if changed.is_empty() { return false }
+    let tree = "$work/tree"
+    std.sys.Fs.make_dir_all(tree)?
+    let missing: Vec<str> = []
+    let needed = Set.new<str>()
+    for request in changed {
+        let .Some(plan) = plans.lookup(request) else { fail Problem { message: "Missing plan: $request" } }
+        for dep in plan { let _new = needed.insert(dep.clone()) }
+    }
+    for name in graph.keys_view() {
+        if !needed.contains(name) { continue }
+        let id = ids.lookup(name) ?? ""
+        let dir = "$cache/$id"
+        if std.sys.Fs.exists(dir)? {
+            check(digest("$dir/$name", name)? == read("$dir/.digest")?, "Corrupt cached bottle: $name")?
+            std.sys.Fs.symlink("$dir/$name", "$tree/$name")?
+            continue
+        }
+        let .Some(b) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+        std.sys.Stdio.write_err_bytes("Fetching $name ${b.version}…\n")?
+        queue(mut files, "$work/$name.tar.gz", b.url)
+        missing.push(name.clone())
+    }
+    fetch(files, true, false)?
+    for name in missing {
+        let .Some(b) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+        std.sys.Fs.rename("$work/$name.tar.gz", "$work/archive")?
+        unpack(work, tree, b)?
+    }
+    for name in missing {
+        let .Some(b) = graph.get_view(name) else { fail Problem { message: "Missing formula: $name" } }
+        if b.fixed && name.starts_with("python@3.") { python_launchers("$tree/$name", name[7..name.len()])? }
+        if b.relocate { relocate_dir(tree, "$tree/$name", "../", b.fixed)? }
+    }
+    for name in missing {
+        let stage = "$work/bottle"
+        std.sys.Fs.create_dir_mode(stage, 0o700)?
+        std.sys.Fs.rename("$tree/$name", "$stage/$name")?
+        let _mode = command("/bin/chmod", ["-R", "a-w", "$stage/$name"])?
+        std.sys.write_text("$stage/.digest", digest("$stage/$name", name)?)?
+        let id = ids.lookup(name) ?? ""
+        std.sys.Fs.rename(stage, "$cache/$id")?
+    }
+    for name in changed {
+        let dest = "$work/package/$name"
+        std.sys.Fs.make_dir_all(dest)?
+        let args: Vec<str> = ["-Rl"]
+        let .Some(plan) = plans.lookup(name) else { fail Problem { message: "Missing plan: $name" } }
+        // Hard-link immutable files, keeping loader-relative sibling paths in each generation.
+        for dep in plan {
+            let id = ids.lookup(dep) ?? ""
+            args.push("$cache/$id/$dep")
+        }
+        args.push(dest.clone())
+        let _copy = command("/bin/cp", args)?
+        std.sys.write_text("$dest/.pulse-recipe", ids.lookup(name) ?? "")?
+        let key = digest(dest, name)?
+        if !std.sys.Fs.exists("$root/store/$key")? {
+            let _mode = command("/bin/chmod", ["-R", "a-w", dest.clone()])?
+            std.sys.Fs.rename("$work/package", "$root/store/$key")?
+        } else { clear_stage("$work/package")? }
+        items.insert(name.clone(), key.clone())
+    }
+    true
+}

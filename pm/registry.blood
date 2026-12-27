@@ -1,0 +1,120 @@
+namespace pack
+
+@derive(std.Json)
+struct JsPin {
+    version: str
+    integrity: str
+    os: Vec<str> = []
+    cpu: Vec<str> = []
+}
+
+fn js_part(s: str) -> bool {
+    if !valid(s) || s.starts_with(".") || s.starts_with("-") || s == "node_modules" || s.len() > 214 { return false }
+    for c in s.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' { continue }
+        return false
+    }
+    true
+}
+
+fn js_name(name: str) -> bool {
+    if !name.starts_with("@") { return js_part(name) }
+    let parts = name.split("/")
+    parts.len() == 2 && js_part(parts[0][1..parts[0].len()]) && js_part(parts[1])
+}
+
+// shortcut: stable npm versions only, extend before supporting prerelease ranges.
+fn triple(text: str) -> Vec<u64> {
+    let nums: Vec<u64> = []
+    let wildcard = false
+    let parts = text.split(".")
+    if parts.len() > 3 { return [] }
+    for part in parts {
+        if part == "x" || part == "X" || part == "*" { wildcard = true; continue }
+        if wildcard { return [] }
+        let n = std.num.parse_u64(part) ?? std.u64.MAX
+        if n > 9007199254740991 || "$n" != part || nums.len() == 3 { return [] }
+        nums.push(n)
+    }
+    nums
+}
+
+fn newer(a: Vec<u64>, b: Vec<u64>) -> bool {
+    if b.is_empty() { return true }
+    for i in 0u64..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+fn satisfies(v: Vec<u64>, spec: str) -> bool {
+    for alternative in spec.split("||") {
+        let ok = true
+        let terms = alternative.trim().replace(">= ", ">=").replace("<= ", "<=").replace("> ", ">").replace("< ", "<")
+        for word in terms.split(" ") {
+            if word.is_empty() || word == "*" || word == "x" || word == "X" { continue }
+            let op = ""
+            for prefix in [">=", "<=", ">", "<", "^", "~", "="] {
+                if word.starts_with(prefix) { op = prefix.clone(); break }
+            }
+            let base = triple(word[op.len()..word.len()])
+            if base.is_empty() { ok = false; break }
+            let count = base.len()
+            while base.len() < 3 { base.push(0) }
+            let same = v[0] == base[0] && (count == 1 || (v[1] == base[1] && (count == 2 || v[2] == base[2])))
+            let below = newer(base, v)
+            ok = match op {
+                ">=" => !below,
+                ">" => !below && !same,
+                "<" => below,
+                "<=" => below || same,
+                "~" => !below && v[0] == base[0] && (count == 1 || v[1] == base[1]),
+                "^" => !below && v[0] == base[0] && (count == 1 || base[0] > 0 || (v[1] == base[1] && (count == 2 || base[1] > 0 || v[2] == base[2]))),
+                _ => same,
+            }
+            if !ok { break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+fn js_version(s: str) -> bool {
+    let v = triple(s)
+    v.len() == 3 && s == "${v[0]}.${v[1]}.${v[2]}"
+}
+
+fn js_release(raw: str, name: str, spec: str) -> JsPin fails { Problem, std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    check(doc.field("name")?.as_str()? == name, "Registry name mismatch for $name")?
+    let versions = doc.field("versions")?
+    let selected = ""
+    if spec == "latest" { selected = doc.field("dist-tags")?.field("latest")?.as_str()? }
+    else {
+        let best: Vec<u64> = []
+        let candidates = versions
+        while candidates.next_field()? is .Some(field) {
+            let key = field.key_str()?
+            if !js_version(key) { continue }
+            let v = triple(key)
+            if newer(v, best) && satisfies(v, spec) { best = move v; selected = key.clone() }
+        }
+    }
+    check(js_version(selected), "No supported stable release for $name@$spec")?
+    let release = versions.field(selected)?
+    let integrity = release.field("dist")?.field("integrity")?.as_str()?
+    let pin = JsPin { version: selected.clone(), integrity }
+    if release.get_field("os")? is .Some(os) { pin.os = os.decode<Vec<str>>()? }
+    if release.get_field("cpu")? is .Some(cpu) { pin.cpu = cpu.decode<Vec<str>>()? }
+    pin
+}
+
+fn js_integrity(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha512.new()
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    while std.sys.Fs.read_some(fd, mut buf)? != 0 {
+        hash.update(buf.view_of())
+        buf.clear()
+    }
+    "sha512-${std.enc.base64_str(hash.finish(), .Standard)}"
+}
